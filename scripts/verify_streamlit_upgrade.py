@@ -268,13 +268,18 @@ def main() -> int:
             check("weekly_gap_labelled", any("preceding week" in w.value for w in app.caption))
             check("weekly_explanation_with_missing_week", any(
                 "20 more longs than shorts" in w.value and "A week earlier" not in w.value for w in app.markdown))
-            benchmark_charts = []
-            for element in app.get("plotly_chart"):
-                spec = json.loads(element.proto.spec)
-                if len(spec["data"]) == 2 and "S&P 500 close" in spec["data"][1].get("hovertemplate", ""):
-                    benchmark_charts.append(spec)
-            check("sp500_under_both_indicators", len(benchmark_charts) == 2 and all(
-                chart["layout"]["xaxis"]["matches"] == "x2" and chart["data"][1]["yaxis"] == "y2"
+            def overlays():
+                charts = []
+                for element in app.get("plotly_chart"):
+                    spec = json.loads(element.proto.spec)
+                    if len(spec["data"]) == 2 and spec["data"][1].get("name") == "S&P 500":
+                        charts.append(spec)
+                return charts
+
+            benchmark_charts = overlays()
+            check("sp500_overlays_both_indicators", len(benchmark_charts) == 2 and all(
+                chart["layout"]["yaxis2"]["overlaying"] == "y" and chart["layout"]["yaxis2"]["side"] == "right"
+                and chart["data"][1]["yaxis"] == "y2" and "xaxis2" not in chart["layout"]
                 for chart in benchmark_charts))
             returns = {}
             for chart in benchmark_charts:
@@ -282,6 +287,9 @@ def main() -> int:
                 check("benchmark_uses_actual_closes_" + index["x"][0][:10],
                       index["y"][0] == 0 and index["x"][-1][:10] == "2025-07-01"
                       and indicator["x"][-1] < index["x"][-1])
+                start, end = (pd.Timestamp(index["x"][i]) for i in (0, -1))
+                check("benchmark_range_on_chart_" + index["x"][0][:10],
+                      chart["layout"]["title"]["text"] == f"S&P 500 · {start:%b %d, %Y} – {end:%b %d, %Y}")
                 returns[index["x"][0][:10]] = round(index["y"][-1], 8)
             check("benchmark_rebased_per_panel", returns == {"2025-05-06": 20.0, "2025-03-31": 32.0}, returns)
             check("both_panels_share_sp500_download", index_fetch.call_count == 1
@@ -300,6 +308,15 @@ def main() -> int:
                       and any("Quarter ended June 30, 2025" in w.value for w in app.caption), ofr_metric())
                 check("weekly_futures_refresh_and_delta", futures_metric().value == "-10"
                       and futures_metric().delta == "-30 contracts in one week" and cftc_calls == [200, 200])
+                check("dated_takeaways_lead_panels", all(
+                    column.subheader[0].value == title and date in column.caption[0].value
+                    and [element.type for element in column if element.type in ("subheader", "caption", "metric")][:3]
+                    == ["subheader", "caption", "metric"]
+                    for column, title, date in zip(
+                        [c for c in app.columns if c.metric and c.metric[0].label in
+                         ("Net futures contracts", "Implied equity sensitivity")],
+                        ["Funds flipped from net long to net short", "A 20% stock drop implied a 6% fund loss"],
+                        ["May 27, 2025", "June 30, 2025"], strict=True)))
                 check("weekly_explanation_follows_change_of_sign", any(
                     "10 more shorts than longs" in w.value and "20 more longs than shorts" in w.value
                     for w in app.markdown))
@@ -319,7 +336,8 @@ def main() -> int:
                       and any("CFTC data request failed" in w.value for w in app.warning)
                       and any("Positions as of May 27, 2025" in w.value for w in app.caption))
                 check("benchmark_outage_preserves_source_date", any("S&P 500 closing prices are unavailable" in w.value
-                      for w in app.warning) and any("through Jul 01, 2025" in w.value for w in app.caption))
+                      for w in app.warning) and len(overlays()) == 2
+                      and all(chart["layout"]["title"]["text"].endswith("Jul 01, 2025") for chart in overlays()))
             app.radio(key="market_indicator_source").set_value(market_indicators.GOLDMAN_INDICATOR).run()
             check("indicator_chart_estimate", readings() == ["≈48%"], readings())
             uploader_key = "fundamental_ls_history"

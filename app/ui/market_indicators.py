@@ -5,7 +5,6 @@ import exchange_calendars as xcals
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 import requests
 import streamlit as st
 
@@ -16,6 +15,8 @@ from app.services.price_providers import YFinanceProvider
 CHART_SNAPSHOT = Path(__file__).resolve().parents[2] / "data/indicators/fundamental_ls_chart_2026-11-28.csv"
 PUBLIC_INDICATORS = "CFTC weekly & OFR quarterly"
 GOLDMAN_INDICATOR = "Goldman net leverage"
+INDICATOR_BLUE = "#4c94e8"
+BENCHMARK_GOLD = "#d6a552"
 
 
 def _sp500_closes(checked):
@@ -59,33 +60,31 @@ def _public_history(provider):
 
 def _plot_with_sp500(trace, first_observation, benchmark, y_title, key, explanation):
     prices = benchmark.loc[first_observation:] if benchmark is not None else pd.Series(dtype=float)
-    if prices.empty:
-        fig = go.Figure(trace)
-        fig.update_yaxes(title_text=y_title, ticksuffix="%")
-        height = 320
-    else:
-        fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.65, 0.35],
-                            vertical_spacing=0.16, subplot_titles=("", "S&P 500 price return"))
-        fig.add_trace(trace, row=1, col=1)
+    fig = go.Figure(trace)
+    fig.update_layout(
+        height=340, margin=dict(l=0, r=0, t=12, b=8),
+        yaxis=dict(title=dict(text=y_title, font=dict(color=INDICATOR_BLUE)),
+                   tickfont=dict(color=INDICATOR_BLUE), ticksuffix="%", automargin=True),
+        xaxis=dict(automargin=True), showlegend=False,
+    )
+    if not prices.empty:
+        date_range = f"{prices.index[0]:%b %d, %Y} – {prices.index[-1]:%b %d, %Y}"
         fig.add_trace(go.Scatter(
             x=prices.index, y=(prices / prices.iloc[0] - 1) * 100, customdata=prices,
-            mode="lines", line=dict(color="#d6a552", width=1.6),
+            name="S&P 500", yaxis="y2", mode="lines", line=dict(color=BENCHMARK_GOLD, width=1.6),
             hovertemplate=("%{x|%Y-%m-%d}<br>S&P 500 close %{customdata:,.2f}"
                            "<br>Price return %{y:+.2f}%<extra></extra>"),
-        ), row=2, col=1)
-        fig.update_yaxes(title_text=y_title, ticksuffix="%", row=1, col=1)
-        fig.update_yaxes(title_text="Return", ticksuffix="%", row=2, col=1)
-        fig.update_annotations(font_size=13)
-        height = 440
-    fig.update_layout(height=height, margin=dict(l=0, r=16, t=12, b=10), showlegend=False)
+        ))
+        fig.update_layout(
+            title=dict(text=f"S&P 500 · {date_range}", x=0, xanchor="left", xref="container", font=dict(size=14)),
+            margin=dict(t=48), showlegend=True,
+            legend=dict(orientation="h", x=0, y=-0.2, yanchor="top"),
+            yaxis2=dict(title=dict(text="S&P 500 return", font=dict(color=BENCHMARK_GOLD)),
+                        tickfont=dict(color=BENCHMARK_GOLD), ticksuffix="%", overlaying="y", side="right",
+                        showgrid=False, zeroline=False, automargin=True),
+        )
     st.plotly_chart(fig, width="stretch", key=key)
     st.markdown(explanation)
-    if not prices.empty:
-        st.caption("The gold line tracks the S&P 500. It starts at 0%, so +10% means stock prices were "
-                   "10% higher than at the start of this chart. Compare the two lines by date. "
-                   f"Prices run from {prices.index[0]:%b %d, %Y} through {prices.index[-1]:%b %d, %Y} "
-                   "and exclude dividends. Fund reports arrive after the dates shown. "
-                   "[Index closes](https://finance.yahoo.com/quote/%5EGSPC/history/)")
 
 
 def _futures_balance(net):
@@ -96,10 +95,22 @@ def _futures_balance(net):
     return "equal numbers of longs and shorts"
 
 
+def _positioning_takeaway(net, prior):
+    if net == 0:
+        return "Funds held equal long and short positions"
+    side = "long" if net > 0 else "short"
+    if prior is None or prior == 0:
+        return f"Funds were net {side}"
+    if (net > 0) != (prior > 0):
+        old_side = "long" if prior > 0 else "short"
+        return f"Funds flipped from net {old_side} to net {side}"
+    if net == prior:
+        return f"Funds held their net {side} position steady"
+    verb = "increased" if abs(net) > abs(prior) else "trimmed"
+    return f"Funds {verb} their net {side} position"
+
+
 def _render_weekly_positioning(benchmark):
-    st.subheader("Nasdaq-100 futures positioning")
-    st.write("Each week, the CFTC counts leveraged funds’ Nasdaq-100 futures. A long contract gains "
-             "when the Nasdaq-100 rises. A short contract gains when it falls.")
     history = _public_history("CFTC")
     if history is None:
         return
@@ -108,23 +119,27 @@ def _render_weekly_positioning(benchmark):
     date = frame.index[-1]
     weeks = frame.index.to_period("W-SUN")
     delta = None
+    prior_net = None
     explanation = f"In the report for {date:%b %d}, funds held **{_futures_balance(last.net)}**."
     if len(frame) >= 2 and weeks[-2] == weeks[-1] - 1:
+        prior_net = frame.net.iloc[-2]
         changes = last - frame.iloc[-2]
         delta = f"{changes.net:+,.0f} contracts in one week"
         detail = (f"Since {frame.index[-2]:%b %d}, longs changed by {changes.longs:+,.0f} "
                   f"and shorts by {changes.shorts:+,.0f}.")
-        explanation += f" A week earlier, they held {_futures_balance(frame.net.iloc[-2])}."
+        explanation += f" A week earlier, they held {_futures_balance(prior_net)}."
     else:
         detail = "The preceding week’s observation is unavailable."
+    st.subheader(_positioning_takeaway(last.net, prior_net))
+    st.caption(f"**Positions as of {date:%B %d, %Y}** · CFTC weekly Nasdaq-100 futures")
     st.metric("Net futures contracts", f"{last.net:+,.0f}", delta=delta, delta_color="off")
-    st.caption(f"Positions as of {date:%B %d, %Y} · {last.net_pct:+.2f}% of open interest. {detail}")
+    st.caption(f"{last.net_pct:+.2f}% of open interest. {detail}")
     # Preserve actual observation dates, including holiday weeks, and break the line at missing reports.
     chart = frame.assign(date=frame.index).set_index(weeks)
     chart = chart.reindex(pd.period_range(weeks[0], weeks[-1], freq="W-SUN"))
     trace = go.Scatter(
         x=chart.date.fillna(chart.index.start_time.to_series(index=chart.index)), y=chart.net_pct,
-        mode="lines", line=dict(color="#4c94e8", width=2), connectgaps=False,
+        name="Net positioning", mode="lines", line=dict(color=INDICATOR_BLUE, width=2), connectgaps=False,
         customdata=chart[["net", "longs", "shorts"]].to_numpy(),
         hovertemplate=("%{x|%Y-%m-%d}<br>Net %{y:+.2f}% of open interest"
                        "<br>Net contracts %{customdata[0]:+,.0f}<br>Long %{customdata[1]:,.0f}"
@@ -134,33 +149,37 @@ def _render_weekly_positioning(benchmark):
                     "Funds sometimes hold shorts to protect stocks they already own.")
     _plot_with_sp500(trace, frame.index[0], benchmark, "Net % of open interest",
                      "cftc_weekly_positioning_chart", explanation)
-    st.caption(f"CFTC publishes weekly · Last successful check {checked:%Y-%m-%d %H:%M} UTC · "
-               f"[Positions]({cftc.SOURCE_URL}) · [Release schedule]({cftc.SCHEDULE_URL})")
     with st.expander("How to read futures positioning"):
+        st.write("A long contract gains when the Nasdaq-100 rises. A short contract gains when it falls.")
         st.write("Net contracts equal longs minus shorts. A weekly decline means funds cut longs, "
                  "added shorts, or both on net. The chart divides net contracts by total market open "
                  "interest so changes in market size also affect the percentage.")
         st.write("Reports usually cover Tuesday’s positions and arrive Friday, with delays around holidays.")
+        st.caption(f"Last successful check {checked:%Y-%m-%d %H:%M} UTC · "
+                   f"[CFTC positions]({cftc.SOURCE_URL}) · [Release schedule]({cftc.SCHEDULE_URL})")
 
 
 def _render_equity_sensitivity(benchmark):
-    st.subheader("Hedge fund equity sensitivity")
-    st.write("Each quarter, hedge funds estimate how much they would gain or lose if stock prices "
-             "rose or fell by 20%. This chart compares the middle estimate from each test.")
     history = _public_history("OFR")
     if history is None:
         return
     frame, checked = history
     date = frame["sensitivity_pct"].last_valid_index()
     last = frame.loc[date]
+    if last.down == 0:
+        st.subheader("The median fund broke even in the 20% stock-drop scenario")
+    else:
+        outcome = "loss" if last.down < 0 else "gain"
+        st.subheader(f"A 20% stock drop implied a {abs(last.down):g}% fund {outcome}")
+    st.caption(f"**Quarter ended {date:%B %d, %Y}** · OFR quarterly hedge fund sensitivity")
     st.metric("Implied equity sensitivity", f"{last.sensitivity_pct:.1f}%")
-    st.caption(f"Quarter ended {date:%B %d, %Y} · Middle estimate for the change in fund value: "
+    st.caption("Middle estimate for the change in fund value: "
                f"{last.up:+.1f}% with equities up 20%, {last.down:+.1f}% with equities down 20%.")
     if date < frame.index[-1]:
         st.caption(f"The quarter ended {frame.index[-1]:%B %d, %Y} has an incomplete scenario pair.")
     trace = go.Scatter(
         x=frame.index, y=frame["sensitivity_pct"], mode="lines+markers", connectgaps=False,
-        line=dict(color="#4c94e8", width=2), marker_size=4,
+        name="Fund sensitivity", line=dict(color=INDICATOR_BLUE, width=2), marker_size=4,
         customdata=frame[["up", "down"]].to_numpy(),
         hovertemplate=("%{x|%Y-%m-%d}<br>Sensitivity %{y:.1f}%"
                        "<br>Equities +20%: NAV %{customdata[0]:+.1f}%"
@@ -172,10 +191,8 @@ def _render_equity_sensitivity(benchmark):
                    "\\$40 difference between the two stock scenarios.")
     if last.sensitivity_pct < 0:
         explanation += " The fund estimates went in the opposite direction from stocks."
-    _plot_with_sp500(trace, frame.index[0], benchmark, "Implied sensitivity (%)",
+    _plot_with_sp500(trace, frame.index[0], benchmark, "Fund sensitivity",
                      "ofr_equity_sensitivity_chart", explanation)
-    st.caption(f"OFR publishes quarterly · Last successful check {checked:%Y-%m-%d %H:%M} UTC · "
-               f"[OFR data and methodology]({ofr.SOURCE_URL})")
     with st.expander("How the proxy is calculated"):
         st.write("Subtract the median NAV change for a 20% equity decline from the median change "
                  "for a 20% rise, then divide by the 40-percentage-point span. The result is "
@@ -183,6 +200,8 @@ def _render_equity_sensitivity(benchmark):
         st.write("Goldman measures beta-adjusted positions in its fundamental long/short book. "
                  "This proxy measures the response across two large shocks for a broader fund sample. "
                  "Quarter-end observations become available with a reporting lag.")
+        st.caption(f"Last successful check {checked:%Y-%m-%d %H:%M} UTC · "
+                   f"[OFR data and methodology]({ofr.SOURCE_URL})")
 
 
 def read_exposure_csv(upload):
@@ -236,11 +255,25 @@ def render_market_indicators():
     if selected == PUBLIC_INDICATORS:
         index_history = _public_history("S&P 500")
         benchmark = index_history[0] if index_history is not None else None
-        weekly, quarterly = st.columns(2, gap="large")
-        with weekly:
-            _render_weekly_positioning(benchmark)
-        with quarterly:
-            _render_equity_sensitivity(benchmark)
+        st.html("""
+            <style>
+            .st-key-public_indicator_panels [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+                flex: 1 1 400px;
+                min-width: 0;
+            }
+            </style>
+        """)
+        with st.container(key="public_indicator_panels"):
+            weekly, quarterly = st.columns(2, gap="medium")
+            with weekly:
+                _render_weekly_positioning(benchmark)
+            with quarterly:
+                _render_equity_sensitivity(benchmark)
+        if benchmark is not None:
+            st.caption("Compare the direction of the lines over the same dates. Read the blue fund indicator "
+                       "on the left scale and the gold S&P 500 return on the right. Each gold line starts "
+                       "at 0% on its first close and excludes dividends. Fund reports arrive after "
+                       "the dates shown. [Index closes](https://finance.yahoo.com/quote/%5EGSPC/history/)")
         return
     st.subheader("Fundamental long/short net leverage (beta-adjusted)")
     st.write("These funds hold positions that can gain when stocks rise and others that can gain when "
