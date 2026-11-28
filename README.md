@@ -76,13 +76,14 @@ export TESTFOL_PASSWORD="..."
 
 ## Using the App
 
-The primary entry point is [`testfol_charting.py`](testfol_charting.py). The sidebar exposes the Simulator, documentation, and changelog. Inside the simulator, strategy configuration is divided into five tabs:
+The primary entry point is [`testfol_charting.py`](testfol_charting.py). The sidebar exposes the Simulator, documentation, and changelog. Inside the simulator, strategy configuration is divided into six tabs:
 
 | Tab | What it controls |
 |---|---|
 | **Portfolio** | One or more portfolios, allocations, presets, cash flows, comparisons, and rebalance rules. |
 | **Margin & Financing** | Starting debt or cash, borrowing-rate model, withdrawals, maintenance requirements, and tax-payment funding. |
 | **Asset Explorer** | Annual asset-class performance rankings and filters. |
+| **Indicators** | Weekly Nasdaq-100 leveraged-fund futures positioning from CFTC alongside quarterly hedge fund equity sensitivity from OFR. A second view supports Goldman Sachs net leverage via Marquee, dated CSV or an estimated chart history. |
 | **NDX Scanner** | Current Nasdaq-100 moving-average scans, breach history, rankings, and quick loading into a portfolio. |
 | **Settings** | Tax assumptions, chart behavior, portfolio margin, and advanced simulation options. |
 
@@ -98,6 +99,33 @@ Completed backtests expose these result views:
 - Withdrawal history
 
 Standalone HTML reports can be downloaded from the app after a run.
+
+### Indicators data source
+
+The default view checks two public feeds hourly while the app is open. Both work without credentials.
+
+Each indicator has an S&P 500 price-return chart below it on a shared date axis. The benchmark uses daily index closes (`^GSPC`), rebased to 0% at the first available close in each panel’s window. It extends to the latest available completed session. The indicator ends at its latest reported observation. The S&P 500 provides broad U.S. market context for both panels. [Index price history](https://finance.yahoo.com/quote/%5EGSPC/history/)
+
+**CFTC weekly positioning** uses the Leveraged Funds category from the Traders in Financial Futures, Futures Only report for Nasdaq-100 Consolidated (CME market code `20974+`). The headline shows longs minus shorts in contracts and the change since the preceding reporting week. The chart shows up to 104 reports, scaling each net position by its own week’s total open interest. Spreading positions offset in net contracts. Funds may use these futures to hedge other holdings. The report usually covers Tuesday positions released Friday, with holiday exceptions. [CFTC dataset](https://publicreporting.cftc.gov/Commitments-of-Traders/TFF-Futures-Only/gpe5-46if) · [Release schedule](https://www.cftc.gov/MarketReports/CommitmentsofTraders/ReleaseSchedule/index.htm)
+
+**OFR equity sensitivity** uses the public U.S. Office of Financial Research API. OFR publishes quarterly SEC Form PF data with a lag. The chart displays each quarter on its observation date, so it is suitable for studying exposure and would require release dates for a historical trading signal. [OFR chart and methodology](https://www.financialresearch.gov/hedge-fund-monitor/categories/risk-management/chart-58/) · [OFR API](https://www.financialresearch.gov/hedge-fund-monitor/api-specs/api-full-multi/)
+
+The proxy takes the median change in fund net assets under a +20% equity shock (`FPF-ALLQHF_EQUP20P_P50`) and subtracts the median change under a −20% shock (`FPF-ALLQHF_EQDOWN20P_P50`). Divide that difference by 40 and multiply by 100 to express the sensitivity as a percentage. Both observations must belong to the same quarter. The sample spans qualifying hedge funds across strategies, and the two medians can represent different funds.
+
+**Goldman net leverage** is available from the indicator selector.
+
+The chart posted by @TheRonnieVShow on November 28, 2026 matches the reported levels of Goldman Sachs Prime Services’ **global fundamental long/short beta-adjusted net leverage**. The post omits a vendor identifier. Reporting on Goldman’s book puts this measure at 48.2% on November 19 and its trailing-year high at 84.6%. Goldman distributes prime brokerage leverage history through Marquee to entitled clients. [Reported levels](https://www.gmt8press.com/content/detail/455028) · [Goldman Prime Services report on data access](https://reports.parwalscloud.synology.me/reports/GS%20-%20Prime%20Services%20Europe%20Monthly_%20April%202026_May_2026.pdf) · [Marquee Data Catalog](https://marquee.gs.com/s/developer/datasets)
+
+With an entitled Marquee application, set the following on the Streamlit server using environment variables, the local ignored `.env`, or root-level Streamlit Cloud secrets. For a publicly hosted app, confirm that your agreement covers displaying the series to its audience. [Goldman authentication](https://developer.gs.com/docs/gsquant/authentication/gs-session/) · [Goldman dataset query guide](https://developer.gs.com/docs/gsquant/data/data-environment/datasets/)
+
+| Setting | Value |
+| --- | --- |
+| `GS_CLIENT_ID`, `GS_CLIENT_SECRET` | Credentials of an entitled Marquee application with the `read_product_data` scope. |
+| `GS_PRIME_DATASET`, `GS_PRIME_FIELD` | The date-based dataset ID and numeric measure from the entitled catalog entry for beta-adjusted net leverage. |
+| `GS_PRIME_WHERE` | JSON object of the catalog dimensions that select the global fundamental long/short book and measure. Use `{}` only for a dataset already restricted to that series. |
+| `GS_PRIME_UNITS` | `percent` when the API returns 48 for 48%, or `fraction` when it returns 0.48. |
+
+The tab queries observations from January 2022 on opening and rechecks hourly while the app session is open. It shows the latest observation date and the time of the API check. During a temporary outage the open session can display its last successful reading with a warning. With no feed available, the chart shows monthly estimates digitized from the posted image and rounded to whole percentage points. Uploading a CSV with `date` (YYYY-MM-DD) and `net_exposure_pct` (48 means 48%) overrides the display for that session. Clearing it restores the automatic source selection.
 
 ## Presets and Ticker Syntax
 

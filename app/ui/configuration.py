@@ -6,6 +6,7 @@ from app.common import utils
 from app.core import tax_library
 from app.services import testfol_api as api
 from . import asset_explorer
+from . import market_indicators
 from . import ndx_scanner
 
 
@@ -123,10 +124,11 @@ def render(start_date):
     
     st.subheader("Strategy Configuration")
     
-    tab_port, tab_margin, tab_asset, tab_ndx, tab_settings = st.tabs([
+    tab_port, tab_margin, tab_asset, tab_indicators, tab_ndx, tab_settings = st.tabs([
         "💼 Portfolio",
         "🏦 Margin & Financing",
         "🧩 Asset Explorer",
+        "📉 Indicators",
         "📊 NDX Scanner",
         "⚙️ Settings",
     ])
@@ -848,6 +850,9 @@ def render(start_date):
         # Asset Explorer is self-contained.
         # It doesn't modify the simulation config, just visualizes data.
         asset_explorer.render_asset_explorer()
+
+    with tab_indicators:
+        market_indicators.render_market_indicators()
 
     with tab_ndx:
         # NDX-100 Moving Average Scanner
