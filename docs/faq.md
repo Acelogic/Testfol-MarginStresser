@@ -52,10 +52,12 @@ local engine cannot reproduce are explicitly listed in its warning log.
 
 Real leveraged ETF tickers such as `TQQQ`, `QLD`, `SSO`, and `QQUP` use their actual price history, so those embedded financing/tracking costs are already reflected in the return series.
 
-`QQUPSIM` bridges the two conventions: it uses a price-index-based synthetic
-QQUP before inception and actual adjusted QQUP returns afterward. Its synthetic
-interval deducts the 0.95% expense once; its actual interval deducts nothing
-extra because the fund's published prices already contain its costs.
+`QQUPSIM` bridges the two conventions: it uses a synthetic QQUP built on the
+NDXMEGA total-return index before inception (ProShares' 2x funds earn the index
+dividends) and actual adjusted QQUP returns afterward. Its synthetic interval
+deducts financing at DFF + 1.30% (fitted to QQUP's own record) and the 0.95%
+expense once; its actual interval deducts nothing extra because the fund's
+published prices already contain its costs.
 
 ### Why can local results differ from Testfol API results?
 Some portfolios route through Testfol's API, while local-only tickers such as `NDXMEGASIM`, `QQUPSIM`, `NDX30SIM`, threshold rebalancing, no-rebalance mode, and dynamic Nasdaq rotation tickers route through the local Shadow Engine.

@@ -20,8 +20,9 @@ from app.services.price_providers import (
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(autouse=True)
-def _reset_singleton():
-    """Reset the provider singleton before each test."""
+def _reset_singleton(monkeypatch):
+    """Isolate the provider singleton and the developer's project credentials."""
+    monkeypatch.setattr("app.services.price_providers.dotenv_values", lambda *args, **kwargs: {})
     reset_provider()
     yield
     reset_provider()

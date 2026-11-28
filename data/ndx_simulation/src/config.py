@@ -31,6 +31,10 @@ INDEX_FUND_MANIFEST_FILE = os.path.join(
 )
 WEIGHTS_FILE = os.path.join(RESULTS_DIR, "nasdaq_quarterly_weights.csv")
 CHANGES_FILE = os.path.join(ASSETS_DIR, "nasdaq_changes.csv")
+# Corporate-action deletions before nasdaq_changes.csv begins (2007), each
+# dated from a Nasdaq announcement, an SEC filing or Nasdaq's archived daily
+# membership. Ticker-only renames (USAI->IACI, VRTS->VRTSE, ...) are omitted.
+PRE2007_CHANGES_FILE = os.path.join(ASSETS_DIR, "nasdaq_changes_pre2007.csv")
 PRICE_CACHE_FILE = os.path.join(CACHE_DIR, "prices_cache.pkl")
 BENCHMARK_TICKER = "QQQ"
 # Preserve the published synthetic strategy history.  Earlier reconstructed
@@ -40,6 +44,16 @@ STRATEGY_START_DATE = "2000-06-30"
 
 # --- Common Methodology Constants ---
 # (Can be overridden by specific strategies)
+
+# Special cash dividends (ticker, ex-date, USD/share on the split basis of
+# current Yahoo closes). Nasdaq adjusts these out of price-return indexes, so
+# price-return reconstructions must not fall on the ex-date. Each ex-date is
+# confirmed by the jump in the dividend-adjusted price cache.
+SPECIAL_CASH_DIVIDENDS = (
+    ("MSFT", "2004-11-15", 3.00),
+    ("COST", "2012-12-06", 7.00),
+    ("COST", "2023-12-27", 15.00),
+)
 
 # --- NDX Mega 1.0 Settings ---
 MEGA1_TARGET_THRESHOLD = 0.47  # Select top 47% cumulative weight
@@ -51,6 +65,7 @@ MEGA2_TARGET_THRESHOLD = 0.47  # Select top 47% cumulative weight
 MEGA2_BUFFER_THRESHOLD = 0.50  # Buffer to 50%
 MEGA2_SINGLE_STOCK_CAP = 0.30  # Cap single stock at 30%
 MEGA2_MIN_CONSTITUENTS = 9     # Minimum 9 stocks
+MEGA2_MIN_SECURITY_WEIGHT = 0.01  # Shared equally by Minimum Security Rule additions
 
 # --- NDX30 (Nasdaq-100 Top 30) Settings ---
 NDX30_NUM_CONSTITUENTS = 30
@@ -65,6 +80,7 @@ NDX30_AGG_LIMIT = 0.48          # Sum of weights > 4.5% cannot exceed 48%
 # one company. For WEIGHTING, individual securities are kept.
 # Maps secondary ticker → primary ticker (canonical).
 DUAL_CLASS_GROUPS = {
+    'CMCSK': 'CMCSA',  # Comcast Class A Special and Class A were one issuer.
     'GOOG':  'GOOGL',   # Alphabet Class C → Class A
     'FOXA':  'FOX',     # Fox Corp Class A → Class B
     'LBTYA': 'LBTYK',   # Liberty Global Class A → Series C

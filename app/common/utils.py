@@ -3,10 +3,20 @@ import streamlit as st
 import json
 import os
 
-APP_VERSION = "3.9.4"
+APP_VERSION = "3.9.5"
 
 CHANGELOG_MARKDOWN = """
 ## Changelog
+
+### v3.9.5 - Faithful NDXMEGA & QQUP Reconstruction
+- Fixed weekend and holiday rows in the NDX simulations (2000-2011) that dropped every Monday return from mixed portfolios and overcharged leveraged financing.
+- NDXMEGA now selects and weights members as of each Rebalance Reference Date, lets weights drift between events, and applies events at the prior close; since 2024 it reproduces Nasdaq's official membership and tracks the official index with about 0.02% tracking error.
+- Special cash dividends no longer reduce the price-return reconstruction.
+- `NDXMEGA2SIM` and `NDX30SIM` use the same event timing; both reproduce every official member list, NDXMEGA2 tracks its official index with 0.01% tracking error, and NDX30 trails QTOP by its fee.
+- Archived prices for delisted members are now joined to the adjacent real closes on the same split basis, removing split-basis jumps from their early history.
+- 2000-2006 history: members once priced with QQQ as a stand-in now use their own archived prices, each checked against SEC fund holdings; pre-2007 index deletions are applied; and delisted symbols that Yahoo maps to another company (LLTC, IMNX, PSFT, MNST and others) now use the right company's history.
+- Nasdaq-100 weights for 2007–2018 use quarterly Rydex holdings and annual ProFund schedules. The reconstruction matches 12 of 17 published December issuer lists and exceeds Nasdaq’s annualized back-test return by 0.37 percentage points.
+- `QQUPSIM` now compounds 2x the NDXMEGA total return with a QQUP-calibrated 1.30% financing spread, matching how ProShares' 2x funds earn index dividends.
 
 ### v3.9.4 - Restored Total-Return NDXMEGASPLIT
 - Restored the ER-aware NDXMEGASPLIT variant using `NDXMEGASIM?L=2&E=0.95` alongside the newer `QQUPSIM` version.

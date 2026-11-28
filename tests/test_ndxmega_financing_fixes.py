@@ -306,7 +306,7 @@ def test_ndxmega_official_series_mappings():
     }
 
 
-def test_qqupsim_formula_uses_price_returns_and_testfol_costs():
+def test_qqupsim_formula_uses_calibrated_financing_and_fund_expense():
     dates = pd.to_datetime(["2024-01-02", "2024-01-03", "2024-01-04"])
     underlying = pd.Series([100.0, 110.0, 99.0], index=dates)
     dff = pd.Series(5.33, index=dates)
@@ -317,15 +317,16 @@ def test_qqupsim_formula_uses_price_returns_and_testfol_costs():
         name="QQUPSIM",
     )
 
-    daily_cost = 1.10 * ((5.33 / 100) / 252 + (0.40 / 100) / 252)
-    daily_cost += (0.95 / 100) / 252
+    assert data_service.QQUP_SPREAD_PCT == pytest.approx(1.30)
+    daily_cost = 1.10 * (5.33 + 1.30) / 100 / 360 + 0.95 / 100 / 365
     expected_returns = [0.0, 2 * 0.10 - daily_cost, 2 * -0.10 - daily_cost]
     assert result.iloc[0] == pytest.approx(100.0)
     assert result.pct_change().fillna(0.0).to_list() == pytest.approx(expected_returns)
 
 
-def test_qqupsim_formula_does_not_multiply_weekend_cost():
-    dates = pd.to_datetime(["2024-01-05", "2024-01-08", "2024-01-09"])
+def test_qqupsim_books_weekend_and_holiday_carry_on_the_preceding_close():
+    # Friday at the end of this price window precedes the MLK Day closure.
+    dates = pd.to_datetime(["2024-01-10", "2024-01-11", "2024-01-12"])
     underlying = pd.Series(100.0, index=dates)
     dff = pd.Series(5.0, index=pd.date_range(dates[0], dates[-1], freq="D"))
 
@@ -334,11 +335,111 @@ def test_qqupsim_formula_does_not_multiply_weekend_cost():
         dff,
         name="QQUPSIM",
     )
-    expected_cost = 1.10 * ((5.0 / 100) / 252 + (0.40 / 100) / 252)
-    expected_cost += (0.95 / 100) / 252
+    expected_cost = 1.10 * (5.0 + 1.30) / 100 / 360 + 0.95 / 100 / 365
     assert result.pct_change().dropna().to_list() == pytest.approx(
-        [-expected_cost, -expected_cost]
+        [-expected_cost, -4 * expected_cost]
     )
+
+
+def test_qqupsim_compounds_the_total_return_index(monkeypatch):
+    """Like QLD and SSO, QQUP's swaps and holdings earn the index dividends."""
+    official_tr = pd.Series(
+        [1000.0, 1010.0, 999.9],
+        index=pd.to_datetime(["2024-07-29", "2024-07-30", "2024-07-31"]),
+    )
+    requested_series = []
+
+    def fake_fred(series_id, *args, **kwargs):
+        requested_series.append(series_id)
+        return official_tr
+
+    monkeypatch.setattr(data_service, "_get_fred_series", fake_fred)
+    monkeypatch.setattr(data_service, "cache_get", lambda *args, **kwargs: None)
+    monkeypatch.setattr(data_service, "cache_set", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        data_service,
+        "get_price_provider",
+        lambda: SimpleNamespace(fetch_prices=lambda *args, **kwargs: pd.DataFrame()),
+    )
+    monkeypatch.setattr(
+        data_service,
+        "get_fed_funds_rate",
+        lambda: pd.Series(0.0, index=pd.date_range("2000-01-01", "2026-12-31")),
+    )
+
+    result = data_service.fetch_component_data(
+        [Tickers.QQUPSIM], "2024-07-29", "2024-07-31", sync_end=False
+    )[Tickers.QQUPSIM]
+
+    assert data_service.QQUP_UNDERLYING_CSV == "data/NDXMEGASIM.csv"
+    assert requested_series == ["NASDAQNDXMEGAT"]
+    daily_cost = 1.10 * 1.30 / 100 / 360 + 0.95 / 100 / 365
+    assert result.pct_change().dropna().to_list() == pytest.approx(
+        [2 * 0.01 - daily_cost, 2 * (999.9 / 1010.0 - 1) - daily_cost]
+    )
+
+
+def test_local_simulations_are_restricted_to_market_sessions():
+    index = pd.to_datetime(["2005-01-07", "2005-01-08", "2005-01-09", "2005-01-10", "2005-01-17"])
+    level = pd.Series([100.0, 99.9, 99.8, 101.0, 102.0], index=index)  # Sat/Sun and MLK Day
+
+    result = data_service._restrict_to_market_sessions(level)
+
+    assert list(result.index) == [pd.Timestamp("2005-01-07"), pd.Timestamp("2005-01-10")]
+    assert result.loc["2005-01-10"] / result.loc["2005-01-07"] == pytest.approx(1.01)
+
+
+def test_weekend_rows_in_one_sleeve_do_not_drop_other_sleeves_mondays(monkeypatch):
+    sim_csv = pd.DataFrame(
+        {
+            "Date": ["2005-01-07", "2005-01-08", "2005-01-09", "2005-01-10"],
+            "Close": [100.0, 99.9, 99.8, 103.0],
+        }
+    )
+    gld = pd.DataFrame(
+        {"GLD": [42.0, 43.0]}, index=pd.to_datetime(["2005-01-07", "2005-01-10"])
+    )
+    real_read_csv = pd.read_csv
+
+    def fake_read_csv(path, *args, **kwargs):
+        if str(path) == "data/NDXMEGASIM.csv":
+            return sim_csv.copy()
+        return real_read_csv(path, *args, **kwargs)
+
+    monkeypatch.setattr(data_service.pd, "read_csv", fake_read_csv)
+    monkeypatch.setattr(data_service.os.path, "exists", lambda path: True)
+    monkeypatch.setattr(data_service, "_get_fred_series", lambda *args, **kwargs: pd.Series(dtype=float))
+    monkeypatch.setattr(data_service, "cache_get", lambda *args, **kwargs: None)
+    monkeypatch.setattr(data_service, "cache_set", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        data_service,
+        "get_price_provider",
+        lambda: SimpleNamespace(fetch_prices=lambda *args, **kwargs: gld),
+    )
+
+    prices = data_service.fetch_component_data(
+        [Tickers.NDXMEGASIM, "GLD"], "2005-01-07", "2005-01-10", sync_end=False
+    )
+    assert list(prices.index) == [pd.Timestamp("2005-01-07"), pd.Timestamp("2005-01-10")]
+
+    twr = run_shadow_backtest(
+        {Tickers.NDXMEGASIM: 50.0, "GLD": 50.0},
+        10_000.0,
+        "2005-01-07",
+        "2005-01-10",
+        prices_df=prices,
+    )[6]
+
+    assert twr.iloc[-1] / twr.iloc[0] - 1 == pytest.approx(0.5 * 0.03 + 0.5 * (43.0 / 42.0 - 1))
+
+
+def test_market_session_guard_handles_timezone_aware_indexes():
+    index = pd.DatetimeIndex(["2001-09-10", "2001-09-12", "2001-09-17"]).tz_localize("America/New_York")
+    level = pd.Series([100.0, 99.0, 98.0], index=index)
+
+    result = data_service._restrict_to_market_sessions(level)
+
+    assert [ts.date().isoformat() for ts in result.index] == ["2001-09-10", "2001-09-17"]
 
 
 def test_qqupsim_splice_preserves_actual_returns_and_does_not_rededuct_expense(
@@ -405,7 +506,41 @@ def test_price_return_reconstruction_is_distinct_and_tracks_official_index():
     official_common = price.index.intersection(official.index)
     price_returns = price.loc[official_common].pct_change().dropna()
     official_returns = official.loc[official_common].pct_change().dropna()
-    assert price_returns.corr(official_returns) > 0.99
+    assert price_returns.corr(official_returns) > 0.9999
+
+@pytest.mark.parametrize(
+    ("local_csv", "official_series"),
+    [("NDXMEGASIM", "NASDAQNDXMEGAT"), ("NDXMEGAPRICESIM", "NASDAQNDXMEGA")],
+)
+def test_reconstruction_replicates_official_ndxmega_index(local_csv, official_series):
+    local = pd.read_csv(f"data/{local_csv}.csv", parse_dates=["Date"]).set_index("Date")["Close"]
+    official = pd.read_csv(
+        f"data/{official_series}.csv", parse_dates=["observation_date"]
+    ).set_index("observation_date")[official_series]
+    official = pd.to_numeric(official, errors="coerce").dropna()
+
+    common = local.index.intersection(official.index)
+    assert len(common) > 400
+    tracking = local.loc[common].pct_change() - official.loc[common].pct_change()
+    assert tracking.dropna().std() * np.sqrt(252) < 0.001
+    assert tracking.dropna().abs().max() < 0.0005
+
+
+@pytest.mark.parametrize("name", ["NDXMEGASIM", "NDXMEGAPRICESIM", "NDXMEGA2SIM", "NDX30SIM"])
+def test_local_simulations_contain_only_market_sessions(name):
+    level = pd.read_csv(f"data/{name}.csv", parse_dates=["Date"]).set_index("Date")["Close"]
+    assert data_service._restrict_to_market_sessions(level).index.equals(level.index)
+
+
+def test_total_return_reconstruction_never_trails_price_return():
+    price = pd.read_csv("data/NDXMEGAPRICESIM.csv", parse_dates=["Date"]).set_index("Date")["Close"]
+    total = pd.read_csv("data/NDXMEGASIM.csv", parse_dates=["Date"]).set_index("Date")["Close"]
+    assert price.index.equals(total.index)
+    levels = pd.concat([price, total], axis=1, keys=["price", "total"])
+    yearly = pd.concat([levels.iloc[[0]], levels.resample("YE").last()])
+    growth = yearly.pct_change().dropna()
+    # Identical constituents and event weights: the gap is dividends, never negative.
+    assert (growth["total"] - growth["price"]).min() > -0.0005
 
 
 def test_official_splice_keeps_anchor_and_first_official_return():

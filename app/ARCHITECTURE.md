@@ -173,7 +173,7 @@ The app operates in three modes:
    - Loads local CSV for simulated indices
    - Splices post-launch history to the official FRED Nasdaq total-return index
    - Uses QBIG/QQUP only as live quote fallbacks, never as historical index data
-   - `QQUPSIM` uses a reconstructed/official price-index 2x backfill and splices to actual adjusted QQUP history at inception
+   - `QQUPSIM` uses a reconstructed/official total-return-index 2x backfill (QQUP-calibrated financing) and splices to actual adjusted QQUP history at inception
    - Uses local Shadow Engine for tax calculations
 
 3. **Failover Mode** (auto-enabled when Testfol is down): Same as Local Mode, triggered automatically with user notification

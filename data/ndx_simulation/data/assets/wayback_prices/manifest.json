@@ -109,17 +109,38 @@
     "file": "SIAL.csv"
   },
   "PIXR": {
-    "rows": 304,
-    "start": "2003-07-22",
-    "end": "2005-11-21",
+    "name": "Pixar",
+    "rows": 1744,
+    "start": "1999-06-01",
+    "end": "2006-05-05",
+    "observed_table_rows": 1414,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 6,
+    "sec_filing_rows": 5,
+    "bridged_rows": 318,
+    "deal_value_rows": 1,
+    "unfilled_sessions": 0,
+    "captures": 99,
+    "rejected_captures": 0,
+    "unchained_captures": 6,
+    "splits": {
+      "2005-04-19": 2.0
+    },
+    "sec_anchor_checks": 13,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 1.1839560836168772e-06,
+    "deal": {
+      "symbol": "DIS",
+      "shares": 2.3,
+      "cash": 0.0,
+      "source": "Disney acquisition: 2.3 DIS shares per Pixar share, completed 2006-05-05"
+    },
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
     "columns": [
       "Date",
-      "Open",
-      "High",
-      "Low",
       "Close",
-      "Volume",
-      "Adj Close"
+      "Adj Close",
+      "Source"
     ],
     "file": "PIXR.csv"
   },
@@ -229,16 +250,108 @@
     "file": "GLBC.csv"
   },
   "CEFT": {
-    "rows": 0,
-    "error": "not found"
+    "name": "Concord EFS",
+    "rows": 797,
+    "start": "1999-09-07",
+    "end": "2002-11-06",
+    "observed_table_rows": 702,
+    "observed_quote_rows": 1,
+    "sec_holdings_rows": 0,
+    "sec_filing_rows": 0,
+    "bridged_rows": 94,
+    "deal_value_rows": 0,
+    "unfilled_sessions": 0,
+    "captures": 43,
+    "rejected_captures": 0,
+    "unchained_captures": 4,
+    "splits": {
+      "1999-09-23": 1.5,
+      "2001-10-01": 2.0
+    },
+    "sec_anchor_checks": 8,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 4.4205650373552174e-07,
+    "deal": null,
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "CEFT.csv"
   },
   "SDLI": {
-    "rows": 0,
-    "error": "not found"
+    "name": "SDL Inc.",
+    "rows": 372,
+    "start": "1999-08-24",
+    "end": "2001-02-12",
+    "observed_table_rows": 301,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 0,
+    "sec_filing_rows": 0,
+    "bridged_rows": 70,
+    "deal_value_rows": 1,
+    "unfilled_sessions": 0,
+    "captures": 40,
+    "rejected_captures": 0,
+    "unchained_captures": 2,
+    "splits": {
+      "2000-03-14": 2.0
+    },
+    "sec_anchor_checks": 1,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 1.618015150972596e-06,
+    "deal": {
+      "symbol": "VIAV",
+      "shares": null,
+      "cash": 0.0,
+      "source": "JDS Uniphase 8-K: 3.8 JDSU shares per SDL share, effective 2001-02-13"
+    },
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "SDLI.csv"
   },
   "VSTR": {
-    "rows": 0,
-    "error": "not found"
+    "name": "VoiceStream Wireless",
+    "rows": 408,
+    "start": "1999-10-18",
+    "end": "2001-05-30",
+    "observed_table_rows": 323,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 0,
+    "sec_filing_rows": 0,
+    "bridged_rows": 84,
+    "deal_value_rows": 1,
+    "unfilled_sessions": 0,
+    "captures": 32,
+    "rejected_captures": 0,
+    "unchained_captures": 2,
+    "splits": {
+      "2001-03-21": 1.0075
+    },
+    "sec_anchor_checks": 2,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 0.0037225326917424417,
+    "deal": {
+      "symbol": "DTEGY",
+      "shares": 3.6693,
+      "cash": 15.7262,
+      "source": "Deutsche Telekom release 2001-05-31: 3.6693 DT shares plus $15.7262 (mixed election)"
+    },
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "VSTR.csv"
   },
   "NVLS": {
     "rows": 352,
@@ -286,17 +399,34 @@
     "file": "NIHD.csv"
   },
   "NTLI": {
-    "rows": 198,
-    "start": "2004-05-13",
-    "end": "2006-05-12",
+    "name": "NTL Incorporated (before its 2002 reorganization)",
+    "rows": 378,
+    "start": "1999-09-17",
+    "end": "2001-03-16",
+    "observed_table_rows": 298,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 0,
+    "sec_filing_rows": 1,
+    "bridged_rows": 79,
+    "deal_value_rows": 0,
+    "unfilled_sessions": 0,
+    "captures": 28,
+    "rejected_captures": 0,
+    "unchained_captures": 3,
+    "splits": {
+      "1999-10-08": 1.25,
+      "2000-02-04": 1.25
+    },
+    "sec_anchor_checks": 2,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 1.7771221161311246e-08,
+    "deal": null,
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
     "columns": [
       "Date",
-      "Open",
-      "High",
-      "Low",
       "Close",
-      "Volume",
-      "Adj Close"
+      "Adj Close",
+      "Source"
     ],
     "file": "NTLI.csv"
   },
@@ -346,17 +476,33 @@
     "file": "APCC.csv"
   },
   "MERQ": {
-    "rows": 256,
-    "start": "2004-01-07",
-    "end": "2005-04-05",
+    "name": "Mercury Interactive",
+    "rows": 1583,
+    "start": "1999-09-16",
+    "end": "2005-12-30",
+    "observed_table_rows": 1343,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 6,
+    "sec_filing_rows": 5,
+    "bridged_rows": 229,
+    "deal_value_rows": 0,
+    "unfilled_sessions": 0,
+    "captures": 82,
+    "rejected_captures": 0,
+    "unchained_captures": 5,
+    "splits": {
+      "2000-02-14": 2.0
+    },
+    "sec_anchor_checks": 18,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 4.309373935473815e-07,
+    "deal": null,
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
     "columns": [
       "Date",
-      "Open",
-      "High",
-      "Low",
       "Close",
-      "Volume",
-      "Adj Close"
+      "Adj Close",
+      "Source"
     ],
     "file": "MERQ.csv"
   },
@@ -403,17 +549,39 @@
     "error": "not found"
   },
   "SEBL": {
-    "rows": 344,
-    "start": "2004-03-17",
-    "end": "2005-08-29",
+    "name": "Siebel Systems",
+    "rows": 1590,
+    "start": "1999-10-04",
+    "end": "2006-01-30",
+    "observed_table_rows": 1363,
+    "observed_quote_rows": 1,
+    "sec_holdings_rows": 3,
+    "sec_filing_rows": 4,
+    "bridged_rows": 218,
+    "deal_value_rows": 1,
+    "unfilled_sessions": 0,
+    "captures": 112,
+    "rejected_captures": 0,
+    "unchained_captures": 5,
+    "splits": {
+      "1999-11-15": 2.0,
+      "2000-09-11": 2.0
+    },
+    "sec_anchor_checks": 21,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 1.9886903180887927e-06,
+    "deal": {
+      "symbol": null,
+      "shares": 0.0,
+      "cash": 10.66,
+      "source": "Oracle merger at $10.66 cash, closed 2006-01-31"
+    },
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
     "columns": [
       "Date",
-      "Open",
-      "High",
-      "Low",
       "Close",
-      "Volume",
-      "Adj Close"
+      "Adj Close",
+      "Source"
     ],
     "file": "SEBL.csv"
   },
@@ -602,8 +770,40 @@
     "file": "PPDI.csv"
   },
   "RATL": {
-    "rows": 0,
-    "error": "not found"
+    "name": "Rational Software",
+    "rows": 846,
+    "start": "1999-10-07",
+    "end": "2003-02-20",
+    "observed_table_rows": 726,
+    "observed_quote_rows": 1,
+    "sec_holdings_rows": 1,
+    "sec_filing_rows": 2,
+    "bridged_rows": 116,
+    "deal_value_rows": 0,
+    "unfilled_sessions": 0,
+    "captures": 46,
+    "rejected_captures": 0,
+    "unchained_captures": 8,
+    "splits": {
+      "2000-09-05": 2.0
+    },
+    "sec_anchor_checks": 6,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 2.7643480282613098e-09,
+    "deal": {
+      "symbol": null,
+      "shares": 0.0,
+      "cash": 10.5,
+      "source": "IBM acquisition at $10.50 cash, completed 2003-02-21"
+    },
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "RATL.csv"
   },
   "PDLI": {
     "rows": 629,
@@ -664,5 +864,677 @@
       "Adj Close"
     ],
     "file": "SPLS.csv"
+  },
+  "VRTS": {
+    "name": "VERITAS Software",
+    "rows": 1469,
+    "start": "1999-08-30",
+    "end": "2005-07-01",
+    "observed_table_rows": 1160,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 4,
+    "sec_filing_rows": 9,
+    "bridged_rows": 295,
+    "deal_value_rows": 1,
+    "unfilled_sessions": 0,
+    "captures": 152,
+    "rejected_captures": 0,
+    "unchained_captures": 8,
+    "splits": {
+      "1999-11-22": 1.5,
+      "2000-03-06": 1.5
+    },
+    "sec_anchor_checks": 18,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 1.4077396370826278e-07,
+    "deal": {
+      "symbol": "GEN",
+      "shares": 1.1242,
+      "cash": 0.0,
+      "source": "Symantec merger: 1.1242 SYMC shares per VERITAS share, closed 2005-07-02"
+    },
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "VRTS.csv"
+  },
+  "IMNX": {
+    "name": "Immunex",
+    "rows": 788,
+    "start": "1999-05-25",
+    "end": "2002-07-15",
+    "observed_table_rows": 612,
+    "observed_quote_rows": 1,
+    "sec_holdings_rows": 1,
+    "sec_filing_rows": 5,
+    "bridged_rows": 168,
+    "deal_value_rows": 1,
+    "unfilled_sessions": 0,
+    "captures": 57,
+    "rejected_captures": 0,
+    "unchained_captures": 6,
+    "splits": {
+      "1999-08-27": 2.0,
+      "2000-03-21": 3.0
+    },
+    "sec_anchor_checks": 6,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 6.737783664334529e-09,
+    "deal": {
+      "symbol": "AMGN",
+      "shares": 0.44,
+      "cash": 4.5,
+      "source": "Amgen release 2002-07-16: 0.44 AMGN shares plus $4.50"
+    },
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "IMNX.csv"
+  },
+  "PSFT": {
+    "name": "PeopleSoft",
+    "rows": 1402,
+    "start": "1999-06-02",
+    "end": "2004-12-28",
+    "observed_table_rows": 1273,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 1,
+    "sec_filing_rows": 3,
+    "bridged_rows": 124,
+    "deal_value_rows": 1,
+    "unfilled_sessions": 0,
+    "captures": 123,
+    "rejected_captures": 0,
+    "unchained_captures": 5,
+    "splits": {},
+    "sec_anchor_checks": 17,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 7.345943975334279e-08,
+    "deal": {
+      "symbol": null,
+      "shares": 0.0,
+      "cash": 26.5,
+      "source": "Oracle tender offer at $26.50 cash, completed December 2004"
+    },
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "PSFT.csv"
+  },
+  "BGEN": {
+    "name": "Biogen, Inc.",
+    "rows": 1120,
+    "start": "1999-06-02",
+    "end": "2003-11-12",
+    "observed_table_rows": 999,
+    "observed_quote_rows": 3,
+    "sec_holdings_rows": 1,
+    "sec_filing_rows": 1,
+    "bridged_rows": 115,
+    "deal_value_rows": 1,
+    "unfilled_sessions": 0,
+    "captures": 79,
+    "rejected_captures": 0,
+    "unchained_captures": 8,
+    "splits": {
+      "1999-06-28": 2.0
+    },
+    "sec_anchor_checks": 10,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 2.1390397231257907e-08,
+    "deal": {
+      "symbol": "BIIB",
+      "shares": 1.15,
+      "cash": 0.0,
+      "source": "Biogen Idec merger: 1.15 IDEC shares per Biogen share, effective 2003-11-12"
+    },
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "BGEN.csv"
+  },
+  "ATYT": {
+    "name": "ATI Technologies",
+    "rows": 1775,
+    "start": "1999-10-04",
+    "end": "2006-10-23",
+    "observed_table_rows": 1190,
+    "observed_quote_rows": 1,
+    "sec_holdings_rows": 10,
+    "sec_filing_rows": 11,
+    "bridged_rows": 562,
+    "deal_value_rows": 1,
+    "unfilled_sessions": 0,
+    "captures": 129,
+    "rejected_captures": 0,
+    "unchained_captures": 11,
+    "splits": {},
+    "sec_anchor_checks": 5,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 2.6800598190712677e-06,
+    "deal": {
+      "symbol": "AMD",
+      "shares": 0.2304,
+      "cash": 16.7,
+      "source": "AMD acquisition: $16.70 cash plus 0.2304 AMD shares per ATI share, completed 2006-10-25"
+    },
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "ATYT.csv"
+  },
+  "MCLD": {
+    "name": "McLeodUSA",
+    "rows": 563,
+    "start": "1999-11-30",
+    "end": "2002-02-28",
+    "observed_table_rows": 405,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 0,
+    "sec_filing_rows": 2,
+    "bridged_rows": 156,
+    "deal_value_rows": 0,
+    "unfilled_sessions": 0,
+    "captures": 61,
+    "rejected_captures": 0,
+    "unchained_captures": 0,
+    "splits": {
+      "2000-04-25": 3.0
+    },
+    "sec_anchor_checks": 4,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 7.85176808570931e-08,
+    "deal": null,
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "MCLD.csv"
+  },
+  "QTRN": {
+    "name": "Quintiles Transnational",
+    "rows": 346,
+    "start": "1999-10-15",
+    "end": "2001-02-28",
+    "observed_table_rows": 237,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 0,
+    "sec_filing_rows": 3,
+    "bridged_rows": 106,
+    "deal_value_rows": 0,
+    "unfilled_sessions": 0,
+    "captures": 47,
+    "rejected_captures": 0,
+    "unchained_captures": 0,
+    "splits": {},
+    "sec_anchor_checks": 1,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 2.863512893469533e-08,
+    "deal": null,
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "QTRN.csv"
+  },
+  "SPOT": {
+    "name": "PanAmSat",
+    "rows": 1303,
+    "start": "1999-06-14",
+    "end": "2004-08-18",
+    "observed_table_rows": 1173,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 1,
+    "sec_filing_rows": 0,
+    "bridged_rows": 128,
+    "deal_value_rows": 1,
+    "unfilled_sessions": 0,
+    "captures": 64,
+    "rejected_captures": 0,
+    "unchained_captures": 8,
+    "splits": {},
+    "sec_anchor_checks": 13,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 3.113511626295917e-08,
+    "deal": {
+      "symbol": null,
+      "shares": 0.0,
+      "cash": 23.5,
+      "source": "KKR-led acquisition at $23.50 cash, completed 2004-08-20"
+    },
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "SPOT.csv"
+  },
+  "MCIP": {
+    "name": "MCI, Inc.",
+    "rows": 418,
+    "start": "2004-05-12",
+    "end": "2006-01-06",
+    "observed_table_rows": 195,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 7,
+    "sec_filing_rows": 0,
+    "bridged_rows": 215,
+    "deal_value_rows": 1,
+    "unfilled_sessions": 0,
+    "captures": 27,
+    "rejected_captures": 2,
+    "unchained_captures": 2,
+    "splits": {},
+    "sec_anchor_checks": 1,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 0.0,
+    "deal": {
+      "symbol": "VZ",
+      "shares": null,
+      "cash": 0.0,
+      "source": "Verizon acquisition of MCI (Verizon shares plus cash), completed 2006-01-06"
+    },
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "MCIP.csv"
+  },
+  "MFNX": {
+    "name": "Metromedia Fiber Network",
+    "rows": 646,
+    "start": "1999-05-28",
+    "end": "2001-12-21",
+    "observed_table_rows": 570,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 0,
+    "sec_filing_rows": 1,
+    "bridged_rows": 75,
+    "deal_value_rows": 0,
+    "unfilled_sessions": 0,
+    "captures": 38,
+    "rejected_captures": 0,
+    "unchained_captures": 5,
+    "splits": {
+      "2000-04-18": 2.0
+    },
+    "sec_anchor_checks": 3,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 5.776716438532503e-09,
+    "deal": null,
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "MFNX.csv"
+  },
+  "ADLAC": {
+    "name": "Adelphia Communications (Class A)",
+    "rows": 754,
+    "start": "1999-06-01",
+    "end": "2002-05-31",
+    "observed_table_rows": 651,
+    "observed_quote_rows": 1,
+    "sec_holdings_rows": 0,
+    "sec_filing_rows": 1,
+    "bridged_rows": 101,
+    "deal_value_rows": 0,
+    "unfilled_sessions": 0,
+    "captures": 54,
+    "rejected_captures": 0,
+    "unchained_captures": 0,
+    "splits": {},
+    "sec_anchor_checks": 4,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 0.0,
+    "deal": null,
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "ADLAC.csv"
+  },
+  "EXDS": {
+    "name": "Exodus Communications",
+    "rows": 586,
+    "start": "1999-06-01",
+    "end": "2001-09-28",
+    "observed_table_rows": 496,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 1,
+    "sec_filing_rows": 1,
+    "bridged_rows": 88,
+    "deal_value_rows": 0,
+    "unfilled_sessions": 0,
+    "captures": 51,
+    "rejected_captures": 0,
+    "unchained_captures": 4,
+    "splits": {
+      "1999-08-13": 2.0,
+      "1999-12-15": 2.0
+    },
+    "sec_anchor_checks": 1,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 0.0,
+    "deal": null,
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "EXDS.csv"
+  },
+  "XOXO": {
+    "name": "XO Communications (Nextlink until October 2000)",
+    "rows": 607,
+    "start": "1999-09-14",
+    "end": "2002-02-13",
+    "observed_table_rows": 483,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 1,
+    "sec_filing_rows": 0,
+    "bridged_rows": 123,
+    "deal_value_rows": 0,
+    "unfilled_sessions": 0,
+    "captures": 36,
+    "rejected_captures": 0,
+    "unchained_captures": 3,
+    "splits": {},
+    "sec_anchor_checks": 3,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 9.877855489115461e-08,
+    "deal": null,
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "XOXO.csv"
+  },
+  "ADRX": {
+    "name": "Andrx Group",
+    "rows": 957,
+    "start": "1999-06-01",
+    "end": "2003-03-21",
+    "observed_table_rows": 833,
+    "observed_quote_rows": 1,
+    "sec_holdings_rows": 1,
+    "sec_filing_rows": 3,
+    "bridged_rows": 119,
+    "deal_value_rows": 0,
+    "unfilled_sessions": 0,
+    "captures": 87,
+    "rejected_captures": 0,
+    "unchained_captures": 6,
+    "splits": {
+      "1999-06-02": 2.0,
+      "2000-04-04": 2.0
+    },
+    "sec_anchor_checks": 4,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 7.909698281904909e-07,
+    "deal": null,
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "ADRX.csv"
+  },
+  "BVSN": {
+    "name": "BroadVision",
+    "rows": 640,
+    "start": "1999-08-26",
+    "end": "2002-03-15",
+    "observed_table_rows": 627,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 0,
+    "sec_filing_rows": 0,
+    "bridged_rows": 13,
+    "deal_value_rows": 0,
+    "unfilled_sessions": 0,
+    "captures": 71,
+    "rejected_captures": 0,
+    "unchained_captures": 2,
+    "splits": {
+      "1999-10-26": 3.0,
+      "2000-03-14": 3.0
+    },
+    "sec_anchor_checks": 4,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 3.972198702850704e-06,
+    "deal": null,
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "BVSN.csv"
+  },
+  "FHCC": {
+    "name": "First Health Group",
+    "rows": 1268,
+    "start": "1999-12-02",
+    "end": "2004-12-17",
+    "observed_table_rows": 974,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 2,
+    "sec_filing_rows": 7,
+    "bridged_rows": 285,
+    "deal_value_rows": 0,
+    "unfilled_sessions": 0,
+    "captures": 54,
+    "rejected_captures": 0,
+    "unchained_captures": 6,
+    "splits": {
+      "2001-06-26": 2.0
+    },
+    "sec_anchor_checks": 6,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 1.9379233324179346e-06,
+    "deal": null,
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "FHCC.csv"
+  },
+  "ATHM": {
+    "name": "At Home Corporation (Excite@Home)",
+    "rows": 528,
+    "start": "1999-08-23",
+    "end": "2001-09-28",
+    "observed_table_rows": 437,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 1,
+    "sec_filing_rows": 1,
+    "bridged_rows": 89,
+    "deal_value_rows": 0,
+    "unfilled_sessions": 0,
+    "captures": 38,
+    "rejected_captures": 0,
+    "unchained_captures": 4,
+    "splits": {},
+    "sec_anchor_checks": 2,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 1.519353021173231e-08,
+    "deal": null,
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "ATHM.csv"
+  },
+  "NETA": {
+    "name": "Networks Associates",
+    "rows": 349,
+    "start": "1999-10-28",
+    "end": "2001-03-16",
+    "observed_table_rows": 280,
+    "observed_quote_rows": 1,
+    "sec_holdings_rows": 0,
+    "sec_filing_rows": 0,
+    "bridged_rows": 68,
+    "deal_value_rows": 0,
+    "unfilled_sessions": 0,
+    "captures": 48,
+    "rejected_captures": 0,
+    "unchained_captures": 3,
+    "splits": {},
+    "sec_anchor_checks": 1,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 2.6133028185881813e-08,
+    "deal": null,
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "NETA.csv"
+  },
+  "ABGX": {
+    "name": "Abgenix",
+    "rows": 957,
+    "start": "1999-06-01",
+    "end": "2003-03-21",
+    "observed_table_rows": 856,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 0,
+    "sec_filing_rows": 3,
+    "bridged_rows": 98,
+    "deal_value_rows": 0,
+    "unfilled_sessions": 0,
+    "captures": 100,
+    "rejected_captures": 0,
+    "unchained_captures": 6,
+    "splits": {
+      "2000-04-07": 2.0,
+      "2000-07-10": 2.0
+    },
+    "sec_anchor_checks": 7,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 9.411386114877018e-09,
+    "deal": null,
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "ABGX.csv"
+  },
+  "INKT": {
+    "name": "Inktomi",
+    "rows": 618,
+    "start": "1999-09-28",
+    "end": "2002-03-15",
+    "observed_table_rows": 579,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 0,
+    "sec_filing_rows": 1,
+    "bridged_rows": 38,
+    "deal_value_rows": 0,
+    "unfilled_sessions": 0,
+    "captures": 61,
+    "rejected_captures": 0,
+    "unchained_captures": 2,
+    "splits": {
+      "1999-12-31": 2.0
+    },
+    "sec_anchor_checks": 2,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 1.5812302635753728e-05,
+    "deal": null,
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "INKT.csv"
+  },
+  "PHSY": {
+    "name": "PacifiCare Health Systems",
+    "rows": 294,
+    "start": "2000-01-18",
+    "end": "2001-03-16",
+    "observed_table_rows": 271,
+    "observed_quote_rows": 0,
+    "sec_holdings_rows": 0,
+    "sec_filing_rows": 0,
+    "bridged_rows": 23,
+    "deal_value_rows": 0,
+    "unfilled_sessions": 0,
+    "captures": 42,
+    "rejected_captures": 0,
+    "unchained_captures": 2,
+    "splits": {},
+    "sec_anchor_checks": 1,
+    "sec_anchor_failures": 0,
+    "sec_median_abs_error": 5.703631666964526e-08,
+    "deal": null,
+    "source": "Internet Archive captures of Yahoo! Finance historical-price and quote pages; SEC fund schedules for closes in long gaps",
+    "columns": [
+      "Date",
+      "Close",
+      "Adj Close",
+      "Source"
+    ],
+    "file": "PHSY.csv"
   }
 }

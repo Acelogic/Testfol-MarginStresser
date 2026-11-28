@@ -42,7 +42,10 @@ def run_script(script_path, desc, env=None, script_args=None):
 
 
 def run_ndxmega_backtests(script_path, env_vars):
-    """Build both return conventions consumed by NDXMEGA and QQUPSIM.
+    """Build both NDXMEGA return conventions.
+
+    Total return feeds NDXMEGASIM and QQUPSIM; price return is validated against
+    the official NASDAQNDXMEGA price index.
 
     The price-return run must happen first because both modes write shared
     diagnostic charts and constituent reports. Running total return last keeps
@@ -51,7 +54,7 @@ def run_ndxmega_backtests(script_path, env_vars):
     price_return_env = {**env_vars, "NDX_PRICE_RETURN": "1"}
     run_script(
         script_path,
-        "Backtest NDX Mega 1.0 Price Return (QQUPSIM)",
+        "Backtest NDX Mega 1.0 Price Return",
         price_return_env,
     )
 
@@ -303,7 +306,7 @@ Examples:
             sys.exit(1)
         logging.info(f"--- Skipped: Reconstruct Index Weights (using existing weights at {weights_file}) ---\n")
     
-    # 3. Backtest Mega 1.0 total return and the price-return input used by QQUPSIM.
+    # 3. Backtest Mega 1.0 price return and total return (NDXMEGASIM / QQUPSIM).
     mega1_script = os.path.join(scripts_dir, "backtest_ndx_mega.py")
     run_ndxmega_backtests(mega1_script, env_vars)
     

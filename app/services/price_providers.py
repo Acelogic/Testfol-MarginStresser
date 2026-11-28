@@ -14,11 +14,16 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import time
+from pathlib import Path
 from typing import Protocol, runtime_checkable
+from urllib.parse import parse_qs, urlsplit
 
 import pandas as pd
+import requests
+from dotenv import dotenv_values
 
 from app.common.cache import cache_get, cache_key, cache_set
 
@@ -26,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 PRICE_CACHE_TTL = 86400  # 24 hours — daily close prices only change once per trading day
 PRICE_CACHE_PREFIX = "prices"
+QQUP_INCEPTION = "2025-06-10"
 
 
 # ---------------------------------------------------------------------------
@@ -128,11 +134,48 @@ class PolygonProvider:
     name = "polygon"
 
     def __init__(self, api_key: str | None = None, rate_limit_ms: int = 200):
-        self._api_key = api_key or os.environ.get("POLYGON_API_KEY")
+        self._api_key = api_key or os.environ.get("POLYGON_API_KEY") or dotenv_values(
+            Path(__file__).resolve().parents[2] / ".env", interpolate=False
+        ).get("POLYGON_API_KEY")
         self._rate_limit_s = rate_limit_ms / 1000.0
 
     def is_available(self) -> bool:
         return bool(self._api_key)
+
+    def _qqup_total_return_closes(self, closes: pd.Series) -> pd.Series:
+        """Reinvest ex-date cash at the close, keeping the final quoted price scale."""
+        url = "https://api.massive.com/stocks/v1/dividends"
+        params = {
+            "ticker": "QQUP",
+            "ex_dividend_date.gt": closes.index[0].date().isoformat(),
+            "ex_dividend_date.lte": closes.index[-1].date().isoformat(),
+            "limit": 5000,
+        }
+        cash = pd.Series(0.0, index=closes.index)
+        while True:
+            response = requests.get(url, params=params, timeout=30,
+                                    headers={"Authorization": f"Bearer {self._api_key}"})
+            response.raise_for_status()
+            page = response.json()
+            if page.get("status") != "OK" or not isinstance(page.get("results"), list):
+                raise ValueError("Incomplete QQUP dividend response")
+            for event in page["results"]:
+                date = pd.Timestamp(event["ex_dividend_date"])
+                amount = float(event["split_adjusted_cash_amount"])
+                if event["currency"] != "USD" or not math.isfinite(amount) or amount < 0:
+                    raise ValueError(f"Invalid QQUP cash distribution on {date.date()}")
+                if date not in cash.index:
+                    raise ValueError(f"Missing QQUP ex-date close on {date.date()}")
+                cash.at[date] += amount
+            if not page.get("next_url"):
+                break
+            # Send credentials only to the original endpoint.
+            cursor = parse_qs(urlsplit(page["next_url"]).query)["cursor"][0]
+            if params.get("cursor") == cursor:
+                raise ValueError("Repeated QQUP dividend page")
+            params = {"cursor": cursor}
+        shares = (1.0 + cash / closes).cumprod()
+        return (closes * (shares / shares.iloc[-1])).rename(closes.name)
 
     def fetch_prices(
         self,
@@ -151,28 +194,39 @@ class PolygonProvider:
             return pd.DataFrame()
 
         client = RESTClient(self._api_key)
-        sd = str(start_date)
-        ed = str(end_date)
+        sd = pd.Timestamp(start_date).date().isoformat()
+        ed = pd.Timestamp(end_date).date().isoformat()
         all_data: dict[str, pd.Series] = {}
 
         for i, ticker in enumerate(tickers):
             if i > 0 and self._rate_limit_s > 0:
                 time.sleep(self._rate_limit_s)
             try:
+                is_qqup = ticker.upper() == "QQUP"
+                first_date = max(sd, QQUP_INCEPTION) if is_qqup else sd
+                if first_date > ed:
+                    continue
                 aggs = client.get_aggs(
                     ticker=ticker,
                     multiplier=1,
                     timespan="day",
-                    from_=sd,
+                    from_=first_date,
                     to=ed,
                     adjusted=adjusted,
                     sort="asc",
                     limit=50000,
                 )
                 if aggs:
-                    dates = [pd.to_datetime(a.timestamp, unit="ms").tz_localize(None) for a in aggs]
-                    closes = [a.close for a in aggs]
-                    all_data[ticker] = pd.Series(closes, index=dates, name=ticker)
+                    dates = pd.to_datetime([a.timestamp for a in aggs], unit="ms", utc=True)
+                    # Stock daily bars start at midnight Eastern (04:00 or 05:00 UTC).
+                    # Their UTC date matches the session, as it does for midnight-UTC bars.
+                    sessions = dates.normalize().tz_localize(None)
+                    closes = pd.Series([a.close for a in aggs], index=sessions, name=ticker).sort_index()
+                    if is_qqup and adjusted:
+                        if not closes.index.is_unique or not closes.map(lambda v: math.isfinite(v) and v > 0).all():
+                            raise ValueError("Invalid QQUP daily close")
+                        closes = self._qqup_total_return_closes(closes)
+                    all_data[ticker] = closes
                 else:
                     logger.debug(f"[polygon] No data for {ticker}")
             except Exception as e:
@@ -220,7 +274,7 @@ class ChainedProvider:
             "start_date": str(start_date),
             "end_date": str(end_date),
             "adjusted": adjusted,
-            "cache_version": "inclusive-yfinance-end-v3",
+            "cache_version": "polygon-ex-date-total-return-v4",
         }, sort_keys=True)
         ck = cache_key(cache_payload)
         cached = cache_get(ck, prefix=PRICE_CACHE_PREFIX, ttl=PRICE_CACHE_TTL)
@@ -246,10 +300,11 @@ class ChainedProvider:
                     continue
 
                 # Merge successful columns
-                for col in prices.columns:
-                    if col in remaining and not prices[col].dropna().empty:
-                        result[col] = prices[col]
-                        remaining.remove(col)
+                added = [col for col in prices if col in remaining and prices[col].notna().any()]
+                if not added:
+                    continue
+                result = pd.concat([result, prices[added]], axis=1)
+                remaining = [ticker for ticker in remaining if ticker not in added]
 
             except Exception as e:
                 logger.warning(f"[{provider.name}] Failed: {e}")
@@ -280,15 +335,7 @@ def get_price_provider() -> ChainedProvider:
     if _singleton is not None:
         return _singleton
 
-    providers: list[PriceProvider] = []
-
-    polygon_key = os.environ.get("POLYGON_API_KEY")
-    if polygon_key:
-        providers.append(PolygonProvider(api_key=polygon_key))
-
-    providers.append(YFinanceProvider())
-
-    _singleton = ChainedProvider(providers)
+    _singleton = ChainedProvider([PolygonProvider(), YFinanceProvider()])
     logger.info(f"Price provider chain: {_singleton.name}")
     return _singleton
 

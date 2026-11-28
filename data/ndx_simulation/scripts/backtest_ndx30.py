@@ -11,10 +11,15 @@ import price_manager
 import changes_parser
 from official_index_data import get_official_constituents
 from methodology_utils import apply_ndx30_company_cap
+from event_schedule import holding_periods, period_changes
+from ndx_methodology import uses_2026_methodology
 from simulation_pricing import (
     collapse_to_pricing_weights,
+    drift_reference_weights,
+    drift_weights,
     ensure_price_tickers,
     price_ticker_map,
+    reprice_weights_to_reference_dates,
 )
 
 
@@ -104,25 +109,50 @@ def backtest():
     data.index = pd.to_datetime(data.index)
     print(f"Data Shape: {data.shape}")
 
+    # Selection and weighting use the parent's new weights as of the Rebalance
+    # Reference Date, repriced from raw closes.
+    raw_prices = price_manager.get_price_data(tickers, start_date, adjust_prices=False)
+    raw_prices.index = pd.to_datetime(raw_prices.index)
+    weights_df = reprice_weights_to_reference_dates(
+        weights_df,
+        raw_prices,
+        data,
+        is_reference_valued=uses_2026_methodology,
+    )
+
     # Simulation Variables
-    dates = sorted(weights_df['Date'].unique())
-    if dates and data.index.max() > dates[-1]:
-        dates.append(data.index.max())
+    sessions = data.index
+    periods = holding_periods(sessions, weights_df['Date'].unique())
+
     ndx30_values = pd.Series(index=data.index, dtype=float)
-    sim_start = data.index[data.index.searchsorted(dates[0])]  # First trading day on or after first weights date
+    sim_start = periods[0][2]  # First trading day on or after first weights date
     ndx30_values.loc[sim_start] = 100.0
     current_value = 100.0
 
     constituents_history = []
     prev_top5 = None
-    prev_final_weights = None
-    prev_price_tickers = None
+    held_w = None  # Drifted portfolio at the end of the previous period (carry-forward)
+    held_price_tickers = None
 
     print("Simulating NDX30 (Nasdaq-100 Top 30) strategy...")
 
-    for i in range(len(dates) - 1):
-        start_dt = dates[i]
-        end_dt = dates[i + 1]
+    def drop_removed(weights, changes, when):
+        # Deleted constituents are not replaced (NDX30 methodology); the
+        # remaining weights are renormalized in proportion to their value.
+        for _, row in changes.iterrows():
+            removed = row.get('Removed Ticker')
+            if pd.notna(removed) and removed in weights.index:
+                print(f"  [Event {when.date()}] Dropping {removed} (NDX30: No Replace)")
+                weights = weights.drop(removed)
+        if weights.sum() > 0:
+            return weights / weights.sum()
+        print(f"  Warning: Portfolio empty after drops on {when.date()}")
+        return weights
+
+    for i, (start_dt, end_dt, sim_from, sim_to) in enumerate(periods):
+        # The first event is the strategy inception close; every later event
+        # trades at the close before its effective date. The newest event is
+        # held through the last available session (end_dt is None).
 
         # 1. Selection Phase — full reconstitution every quarter
         q_weights = weights_df[weights_df['Date'] == start_dt].copy()
@@ -130,100 +160,87 @@ def backtest():
 
         # Data quality gate: top-5 overlap check
         current_top5 = set(q_weights.head(5)['Ticker'].tolist())
+        carry_forward = prev_top5 is not None and len(current_top5 & prev_top5) < 2
 
-        if prev_top5 is not None:
+        if carry_forward:
             overlap = len(current_top5 & prev_top5)
-            if overlap < 2:
-                if prev_final_weights is not None:
-                    print(f"  Q {start_dt.date()}: DISTORTED weights (overlap={overlap}/5 with prev) — carrying forward")
-                    curr_w = prev_final_weights.copy()
-                    pricing_w = collapse_to_pricing_weights(
-                        curr_w,
-                        prev_price_tickers,
-                        data.columns,
-                    )
-                    constituents_history.append({
-                        "Date": start_dt, "Count": len(curr_w),
-                        "Top": curr_w.idxmax() if not curr_w.empty else "N/A",
-                        "Type": "CarryFwd",
-                        "Tickers": "|".join(curr_w.index),
-                        "Weights": "|".join([f"{w:.6f}" for w in curr_w]),
-                        "PriceTickers": "|".join(pricing_w.index),
-                    })
-                    try:
-                        price_slice = data.loc[start_dt:end_dt, pricing_w.index].ffill()
-                        if not price_slice.empty:
-                            p_start = price_slice.iloc[0]
-                            valid_mask = (p_start > 0) & (p_start.notna())
-                            valid_tkrs = valid_mask.index[valid_mask].tolist()
-                            fw = pricing_w[valid_tkrs]
-                            if fw.sum() > 0:
-                                fw = fw / fw.sum()
-                            shares = (fw * current_value) / p_start[valid_tkrs]
-                            daily_vals = price_slice[valid_tkrs].dot(shares)
-                            ndx30_values.loc[daily_vals.index] = daily_vals
-                            current_value = daily_vals.iloc[-1]
-                    except Exception as e:
-                        print(f"  Error in carry-forward period: {e}")
-                    continue
-                else:
-                    print(f"  Q {start_dt.date()}: DISTORTED weights (overlap={overlap}/5) — no previous portfolio, skipping")
-                    continue
-
-        # NDX30: Take top 30 COMPANIES by NDX weight
-        # Per methodology: dual-class shares count as one company.
-        # Select 30 companies, include all their individual securities.
-        official_tickers = get_official_constituents("NDX30", start_dt)
-        if official_tickers:
-            official_set = set(official_tickers)
-            selected_tickers = (
-                q_weights[q_weights["Ticker"].isin(official_set)]
-                .sort_values("Weight", ascending=False)["Ticker"]
-                .tolist()
-            )
+            if held_w is None:
+                print(f"  Q {start_dt.date()}: DISTORTED weights (overlap={overlap}/5) — no previous portfolio, skipping")
+                continue
+            print(f"  Q {start_dt.date()}: DISTORTED weights (overlap={overlap}/5 with prev) — carrying forward")
+            # Keep holding the drifted portfolio: no reconstitution this quarter.
+            final_weights = held_w.copy()
+            current_price_tickers = held_price_tickers.copy()
+            entry_type = "CarryFwd"
         else:
-            dc = getattr(config, 'DUAL_CLASS_GROUPS', {})
-            mapped = q_weights[q_weights['IsMapped'] == True].copy()
-            mapped['Company'] = mapped['Ticker'].map(lambda t: dc.get(t, t))
+            # NDX30: Take top 30 COMPANIES by NDX weight
+            # Per methodology: dual-class shares count as one company.
+            # Select 30 companies, include all their individual securities.
+            official_tickers = get_official_constituents("NDX30", start_dt)
+            if official_tickers:
+                official_set = set(official_tickers)
+                selected_tickers = (
+                    q_weights[q_weights["Ticker"].isin(official_set)]
+                    .sort_values("Weight", ascending=False)["Ticker"]
+                    .tolist()
+                )
+            else:
+                dc = getattr(config, 'DUAL_CLASS_GROUPS', {})
+                mapped = q_weights[q_weights['IsMapped'] == True].copy()
+                mapped['Company'] = mapped['Ticker'].map(lambda t: dc.get(t, t))
 
-            company_weights = mapped.groupby('Company')['Weight'].sum().sort_values(ascending=False)
-            company_tickers = mapped.groupby('Company')['Ticker'].apply(list).to_dict()
+                company_weights = mapped.groupby('Company')['Weight'].sum().sort_values(ascending=False)
+                company_tickers = mapped.groupby('Company')['Ticker'].apply(list).to_dict()
 
-            top_companies = company_weights.head(config.NDX30_NUM_CONSTITUENTS).index.tolist()
-            selected_tickers = []
-            for comp in top_companies:
-                selected_tickers.extend(company_tickers.get(comp, []))
+                top_companies = company_weights.head(config.NDX30_NUM_CONSTITUENTS).index.tolist()
+                selected_tickers = []
+                for comp in top_companies:
+                    selected_tickers.extend(company_tickers.get(comp, []))
 
-        if not selected_tickers:
-            print(f"Warning: No selection for {start_dt}")
-            continue
+            if not selected_tickers:
+                print(f"Warning: No selection for {start_dt}")
+                continue
 
-        # Filter for valid tickers in price data
-        event_price_tickers = price_ticker_map(q_weights)
-        valid_tickers = [
-            ticker
-            for ticker in selected_tickers
-            if event_price_tickers.get(ticker, ticker) in data.columns
-        ]
-        ndx30_subset = q_weights[q_weights['Ticker'].isin(valid_tickers)].copy()
+            # Filter for valid tickers in price data
+            event_price_tickers = price_ticker_map(q_weights)
+            valid_tickers = [
+                ticker
+                for ticker in selected_tickers
+                if event_price_tickers.get(ticker, ticker) in data.columns
+            ]
+            ndx30_subset = q_weights[q_weights['Ticker'].isin(valid_tickers)].copy()
 
-        if ndx30_subset.empty:
-            continue
+            if ndx30_subset.empty:
+                continue
 
-        # Apply methodology-aligned company-level capping, then project back to issues
-        final_weights = apply_ndx30_company_cap(ndx30_subset)
-        current_price_tickers = price_ticker_map(ndx30_subset)
-
-        # Save as previous good portfolio for carry-forward
-        prev_final_weights = final_weights.copy()
-        prev_price_tickers = current_price_tickers.copy()
-        prev_top5 = current_top5
+            # Apply methodology-aligned company-level capping, then project back to issues.
+            # Capping happens at the Reference Date; the fixed index shares then drift
+            # with prices until the effective date.
+            final_weights = apply_ndx30_company_cap(ndx30_subset)
+            final_weights = drift_reference_weights(
+                final_weights,
+                ndx30_subset.drop_duplicates("Ticker").set_index("Ticker")["DriftRatio"],
+            )
+            current_price_tickers = price_ticker_map(ndx30_subset)
+            if i == 0:
+                # Inception trades at its own close, one session after the close
+                # the reference weights were drifted to.
+                inception_closes = data.loc[:sim_from].ffill()
+                if len(inception_closes) >= 2:
+                    final_weights = drift_weights(
+                        final_weights,
+                        current_price_tickers,
+                        inception_closes.iloc[-2],
+                        inception_closes.iloc[-1],
+                    )
+            prev_top5 = current_top5
+            entry_type = "Recon"
 
         constituents_history.append({
             "Date": start_dt,
             "Count": len(final_weights),
             "Top": final_weights.idxmax() if not final_weights.empty else "N/A",
-            "Type": "Recon",
+            "Type": entry_type,
             "Tickers": "|".join(final_weights.index),
             "Weights": "|".join([f"{w:.6f}" for w in final_weights]),
             "PriceTickers": "|".join(
@@ -236,21 +253,17 @@ def backtest():
         })
 
         # 2. Performance Simulation (Event-Driven)
-        quarter_changes = changes_parser.get_changes_between(start_dt, end_dt)
+        # Change dates are effective dates: each applies after the prior close.
+        opening_changes, quarter_changes = period_changes(
+            changes_parser.get_changes_between(start_dt, end_dt if end_dt is not None else sim_to),
+            sessions,
+            sim_from,
+            sim_to,
+        )
+        curr_w = drop_removed(final_weights.copy(), opening_changes, sim_from)
 
         # Build timeline
-        timeline = sorted(list(set([start_dt] + quarter_changes['Date'].tolist() + [end_dt])))
-        timeline = [d for d in timeline if start_dt <= d <= end_dt]
-
-        if len(timeline) < 2:
-            timeline = [start_dt, end_dt]
-        if timeline[0] != start_dt:
-            timeline.insert(0, start_dt)
-        if timeline[-1] != end_dt:
-            timeline.append(end_dt)
-        timeline = sorted(list(set(timeline)))
-
-        curr_w = final_weights.copy()
+        timeline = sorted({sim_from, sim_to, *quarter_changes['Session']})
 
         for k in range(len(timeline) - 1):
             sub_start = timeline[k]
@@ -293,23 +306,28 @@ def backtest():
                 ndx30_values.loc[daily_vals.index] = daily_vals
                 current_value = daily_vals.iloc[-1]
 
+                # Index shares are fixed between events, so weights drift with
+                # prices instead of resetting to the quarter's targets.
+                curr_w = drift_weights(
+                    curr_w,
+                    current_price_tickers,
+                    price_slice.iloc[0],
+                    price_slice.iloc[-1],
+                )
+
             except Exception as e:
                 print(f"Error simulating sub-period {sub_start} to {sub_end}: {e}")
 
             # Handle mid-quarter removals (no replacement per NDX30 methodology)
-            if sub_end != end_dt:
-                todays_changes = quarter_changes[quarter_changes['Date'] == sub_end]
-                for _, row in todays_changes.iterrows():
-                    removed = row.get('Removed Ticker')
-                    if pd.notna(removed) and removed in curr_w.index:
-                        print(f"  [Event {sub_end.date()}] Dropping {removed} (NDX30: No Replace)")
-                        curr_w = curr_w.drop(removed)
+            if sub_end != sim_to:
+                curr_w = drop_removed(
+                    curr_w,
+                    quarter_changes[quarter_changes['Session'] == sub_end],
+                    sub_end,
+                )
 
-                # Re-normalize
-                if curr_w.sum() > 0:
-                    curr_w = curr_w / curr_w.sum()
-                else:
-                    print(f"  Warning: Portfolio empty after drops on {sub_end.date()}")
+        held_w = curr_w
+        held_price_tickers = current_price_tickers
 
     ndx30_values = ndx30_values.dropna()
 

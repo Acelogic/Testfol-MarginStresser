@@ -105,7 +105,7 @@ def _normalize_preset(preset: dict[str, Any]) -> dict[str, Any]:
     if "NDXMEGASIM" in original_bases:
         dependencies.append("NDXMEGASIM")
     if "QQUPSIM" in original_bases:
-        dependencies.append("QQUPSIM<-NDXMEGAPRICESIM")
+        dependencies.append("QQUPSIM<-NDXMEGASIM")
     if "NDXMEGA2SIM" in original_bases:
         dependencies.append("NDXMEGA2SIM")
     if "NDX30SIM" in original_bases:

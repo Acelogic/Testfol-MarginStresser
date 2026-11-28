@@ -589,6 +589,13 @@ def run_shadow_backtest(allocation, start_val, start_date, end_date, api_port_se
                 active_mask.loc[dt, active_tickers] = True
 
         active_missing = returns_port.isna() & active_mask
+        # A new portfolio has no preceding price interval on its first anchor.
+        # After that, a missing active return would silently omit market risk.
+        missing = active_missing.loc[active_missing.index > prices_base.index[0]]
+        if missing.any(axis=None):
+            first = missing.index[missing.any(axis=1)][0]
+            names = ", ".join(missing.columns[missing.loc[first]])
+            raise ValueError(f"Missing active holding return on {first.date()}: {names}")
         valid_row_mask = active_mask.any(axis=1) & ~active_missing.any(axis=1)
         returns_port = returns_port.where(active_mask, 0.0)
         valid_returns = returns_port[valid_row_mask]

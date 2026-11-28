@@ -10,6 +10,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 import config
 import calendar
 import price_manager
+import changes_parser
 from ndx_methodology import (
     NEW_METHODOLOGY_EFFECTIVE_DATE,
     apply_2026_ndx_capping,
@@ -18,6 +19,7 @@ from ndx_methodology import (
     uses_2026_methodology,
 )
 from official_index_data import get_official_constituents, LOCAL_MEMBERSHIP_FILES
+from price_aliases import PRICE_HISTORY_ALIASES, alias_targets, price_history_alias
 
 try:
     import yfinance as yf
@@ -38,23 +40,6 @@ PROXY_TICKER = "QQQ"
 APPLY_OFFICIAL_NDX_FILTER = False
 MAPPING_OVERRIDES = {
     "Xcel Energy, Inc.": "XEL",
-}
-# These are ticker-only renames of the same listed security.  Keep the dated
-# constituent symbol for membership/audit purposes, but use the modern Yahoo
-# symbol for its continuous price history.  Acquirers are deliberately absent:
-# using MSFT for ATVI or AMD for XLNX before the acquisition would be a
-# different security and would reintroduce survivorship bias.
-PRICE_HISTORY_ALIASES = {
-    "BBRY": "BB",
-    "CTRP": "TCOM",
-    "ERTS": "EA",
-    "FB": "META",
-    "HANS": "MNST",
-    "IACI": "IAC",
-    "PCLN": "BKNG",
-    "RIMM": "BB",
-    "SYMC": "GEN",
-    "WLTW": "WTW",
 }
 OFFICIAL_OVERLAY_START_OFFSET_DAYS = 0
 _SHARES_OUTSTANDING_CACHE = {}
@@ -135,7 +120,7 @@ def get_official_membership_tickers():
 
 def get_unique_tickers(mapping, holdings=None):
     tickers = set(mapping.values())
-    tickers.update(PRICE_HISTORY_ALIASES.values())
+    tickers.update(alias_targets())
     if holdings is not None and 'Ticker' in holdings:
         tickers.update(
             ticker
@@ -151,10 +136,11 @@ def get_unique_tickers(mapping, holdings=None):
 def _price_history_ticker(ticker, prices, start_date, end_date):
     """Return an identity-safe ticker with prices at both projection dates."""
     candidates = []
-    alias = PRICE_HISTORY_ALIASES.get(ticker)
-    if alias:
+    alias, exclusive = price_history_alias(ticker, end_date)
+    if alias and price_history_alias(ticker, start_date) == (alias, exclusive):
         candidates.append(alias)
-    candidates.append(ticker)
+    if not exclusive:
+        candidates.append(ticker)
 
     for candidate in candidates:
         if candidate not in prices.columns:
@@ -165,6 +151,36 @@ def _price_history_ticker(ticker, prices, start_date, end_date):
         ):
             return candidate
     return PROXY_TICKER
+
+
+def _fallback_price_ticker(ticker, prices, when):
+    """Price column for a member added without an SEC observation."""
+    alias, exclusive = price_history_alias(ticker, when)
+    candidates = ([alias] if alias else []) + ([] if exclusive else [ticker])
+    for candidate in candidates:
+        if candidate in prices.columns:
+            return candidate
+    return PROXY_TICKER
+
+
+def _official_renames(rows, official_tickers):
+    """Map row tickers to the official symbol of a ticker-only rename.
+
+    Nasdaq listed some members under a temporary or new symbol (VERITAS as
+    VRTSE in 2004) while the SEC schedules still carry the old one. The row
+    keeps its observed value under the official symbol instead of being
+    dropped and replaced by a fallback value.
+    """
+    official_set = set(official_tickers)
+    present = {row.get("Ticker") for row in rows if row.get("IsMapped")}
+    renames = {}
+    for official in official_tickers:
+        if official in present:
+            continue
+        for ticker in sorted(present - official_set):
+            if PRICE_HISTORY_ALIASES.get(official) == ticker or PRICE_HISTORY_ALIASES.get(ticker) == official:
+                renames.setdefault(ticker, official)
+    return renames
 
 
 def _price_source_label(price_ticker):
@@ -498,6 +514,13 @@ def apply_recent_official_overlay(
 
     official_tickers = [t for t in official_tickers if _is_supported_price_ticker(t)]
     official_set = set(official_tickers)
+    renames = _official_renames(rows, official_tickers)
+    rows = [
+        {**row, "Ticker": renames[row["Ticker"]]}
+        if row.get("IsMapped") and row.get("Ticker") in renames
+        else row
+        for row in rows
+    ]
     kept_rows = [
         row for row in rows
         if row.get("IsMapped") and row.get("Ticker") in official_set
@@ -865,6 +888,20 @@ def get_rebalance_dates(
 
     return pairs
 
+def priceable_rebalance_pairs(pairs, last_price_date):
+    """Keep events the price history can value.
+
+    An event past the last cached close would be weighted with stale prices
+    (and an anchor months old), so it waits until prices cover it.
+    """
+    last_price_date = pd.Timestamp(last_price_date)
+    return [
+        (effective, reference)
+        for effective, reference in pairs
+        if pd.Timestamp(effective) <= last_price_date
+    ]
+
+
 def reconstruct():
     df, mapping = load_data()
     tickers = get_unique_tickers(mapping, df)
@@ -889,7 +926,7 @@ def reconstruct():
     # Resample prices to daily if needed (fill fwd) to handle weekend quarters
     prices = prices.ffill()
     
-    rebalance_pairs = get_rebalance_dates()
+    rebalance_pairs = priceable_rebalance_pairs(get_rebalance_dates(), prices.index.max())
     scheduled_effective_dates = {
         pd.Timestamp(effective).normalize()
         for effective, _ in get_rebalance_dates(include_membership_events=False)
@@ -899,6 +936,8 @@ def reconstruct():
         for effective, reference in rebalance_pairs
     }
     final_rows = []
+    # Announced pre-2003 additions/deletions move inferred rosters to each event.
+    announced_changes = changes_parser.load_changes()
 
     # Proxy Returns
     if PROXY_TICKER in prices.columns:
@@ -937,6 +976,12 @@ def reconstruct():
                 df, valuation_date, anchor_snapshot
             )
             inferred_roster = bool(official_tickers)
+            if inferred_roster:
+                official_tickers, announced = changes_parser.membership_after_changes(
+                    official_tickers, q_date, anchor_date, announced_changes
+                )
+                for ticker in announced:
+                    official_names.setdefault(ticker, ticker)
         quarter_rows = _project_snapshot(
             anchor_snapshot,
             valuation_date,
@@ -1000,8 +1045,8 @@ def reconstruct():
             )
             row.setdefault(
                 "PriceTicker",
-                row["Ticker"]
-                if row.get("IsMapped") and row["Ticker"] in prices.columns
+                _fallback_price_ticker(row["Ticker"], prices, q_date)
+                if row.get("IsMapped")
                 else PROXY_TICKER,
             )
             row.setdefault("PriceSource", _price_source_label(row["PriceTicker"]))

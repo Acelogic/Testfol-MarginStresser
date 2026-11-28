@@ -19,10 +19,16 @@ from methodology_utils import (
     quarterly_company_selection,
     select_companies_up_to_threshold,
 )
+from event_schedule import holding_periods, period_changes
+from ndx_methodology import uses_2026_methodology
 from simulation_pricing import (
+    adjust_special_cash_dividends,
     collapse_to_pricing_weights,
+    drift_reference_weights,
+    drift_weights,
     ensure_price_tickers,
     price_ticker_map,
+    reprice_weights_to_reference_dates,
 )
 
 # Configuration (Loaded from config.py)
@@ -92,12 +98,28 @@ def backtest(*, price_return=False):
     data.index = pd.to_datetime(data.index)
     print(f"Data Shape: {data.shape}")
 
+    # Selection and weighting use the parent's new weights as of the Rebalance
+    # Reference Date. Both return conventions reprice from the same raw closes,
+    # so the TR and PR indexes hold identical constituents and event weights.
+    other = price_manager.get_price_data(tickers, start_date, adjust_prices=price_return)
+    other.index = pd.to_datetime(other.index)
+    raw_prices, adjusted_prices = (data, other) if price_return else (other, data)
+    weights_df = reprice_weights_to_reference_dates(
+        weights_df,
+        raw_prices,
+        adjusted_prices,
+        is_reference_valued=uses_2026_methodology,
+    )
+
+    if price_return:
+        # The price index is not reduced by special cash dividends.
+        data = adjust_special_cash_dividends(data, config.SPECIAL_CASH_DIVIDENDS)
+
     # Simulation Variables
-    dates = sorted(weights_df['Date'].unique())
-    if dates and data.index.max() > dates[-1]:
-        dates.append(data.index.max())
+    sessions = data.index
+    periods = holding_periods(sessions, weights_df['Date'].unique())
     mega_values = pd.Series(index=data.index, dtype=float)
-    sim_start = data.index[data.index.searchsorted(dates[0])]  # First trading day on or after first weights date
+    sim_start = periods[0][2]  # First trading day on or after first weights date
     mega_values.loc[sim_start] = 100.0  # Index base 100
     current_value = 100.0
     
@@ -110,10 +132,24 @@ def backtest(*, price_return=False):
 
     print("Simulating NDX Mega strategy...")
     
-    for i in range(len(dates) - 1):
-        start_dt = dates[i]
-        end_dt = dates[i+1]
-        
+    def drop_removed(weights, changes, when):
+        # Deleted constituents are not replaced (Mega 1.0 methodology); the
+        # remaining weights are renormalized in proportion to their value.
+        for _, row in changes.iterrows():
+            removed = row.get('Removed Ticker')
+            if pd.notna(removed) and removed in weights.index:
+                print(f"  [Event {when.date()}] Dropping {removed} (Methodology: No Replace)")
+                weights = weights.drop(removed)
+        if weights.sum() > 0:
+            return weights / weights.sum()
+        print(f"  Warning: Portfolio empty after drops on {when.date()}")
+        return weights
+
+    for i, (start_dt, end_dt, sim_from, sim_to) in enumerate(periods):
+        # The first event is the strategy inception close; every later event
+        # trades at the close before its effective date. The newest event is
+        # held through the last available session (end_dt is None).
+
         # 1. Selection Phase (At rebalance date start_dt)
         # Get full NDX composition (Mapped AND Unmapped)
         q_weights = weights_df[weights_df['Date'] == start_dt].copy()
@@ -146,7 +182,7 @@ def backtest(*, price_return=False):
                         "PriceTickers": "|".join(pricing_w.index),
                     })
                     try:
-                        price_slice = data.loc[start_dt:end_dt, pricing_w.index].ffill()
+                        price_slice = data.loc[sim_from:sim_to, pricing_w.index].ffill()
                         if not price_slice.empty:
                             p_start = price_slice.iloc[0]
                             valid_mask = (p_start > 0) & (p_start.notna())
@@ -225,8 +261,22 @@ def backtest(*, price_return=False):
             continue
             
         # Final weights use company-level capping, then split proportionally across share classes.
+        # Capping happens at the Reference Date; the fixed index shares then drift
+        # with prices until the effective date.
         final_weights = apply_company_cap(mega_subset, config.MEGA1_SINGLE_STOCK_CAP, total_target=1.0)
+        final_weights = drift_reference_weights(
+            final_weights,
+            mega_subset.drop_duplicates("Ticker").set_index("Ticker")["DriftRatio"],
+        )
         current_price_tickers = price_ticker_map(mega_subset)
+        if i == 0:
+            # Inception trades at its own close, one session after the close
+            # the reference weights were drifted to.
+            closes = data.loc[:sim_from].ffill()
+            if len(closes) >= 2:
+                final_weights = drift_weights(
+                    final_weights, current_price_tickers, closes.iloc[-2], closes.iloc[-1]
+                )
 
         # Save as previous good portfolio for carry-forward
         prev_final_weights = final_weights.copy()
@@ -251,19 +301,17 @@ def backtest(*, price_return=False):
         })
         
         # 3. Perf Simulation (Event-Driven)
-        quarter_changes = changes_parser.get_changes_between(start_dt, end_dt)
-        
-        # Build timeline
-        timeline = sorted(list(set([start_dt] + quarter_changes['Date'].tolist() + [end_dt])))
-        timeline = [d for d in timeline if start_dt <= d <= end_dt]
-        
-        # Ensure we have at least start and end
-        if len(timeline) < 2: timeline = [start_dt, end_dt]
-        if timeline[0] != start_dt: timeline.insert(0, start_dt)
-        if timeline[-1] != end_dt: timeline.append(end_dt)
-        timeline = sorted(list(set(timeline))) # Specific safety re-sort
+        # Change dates are effective dates: each applies after the prior close.
+        opening_changes, quarter_changes = period_changes(
+            changes_parser.get_changes_between(start_dt, end_dt if end_dt is not None else sim_to),
+            sessions,
+            sim_from,
+            sim_to,
+        )
+        curr_w = drop_removed(final_weights.copy(), opening_changes, sim_from)
 
-        curr_w = final_weights.copy()
+        # Build timeline
+        timeline = sorted({sim_from, sim_to, *quarter_changes['Session']})
         
         for k in range(len(timeline) - 1):
             sub_start = timeline[k]
@@ -331,27 +379,27 @@ def backtest(*, price_return=False):
                 # Update series
                 mega_values.loc[daily_vals.index] = daily_vals
                 current_value = daily_vals.iloc[-1]
-                
+
+                # Index shares are fixed between events, so weights drift with
+                # prices instead of resetting to the quarter's targets.
+                curr_w = drift_weights(
+                    curr_w,
+                    current_price_tickers,
+                    price_slice.iloc[0],
+                    price_slice.iloc[-1],
+                )
+
             except Exception as e:
                 print(f"Error simulating sub-period {sub_start} to {sub_end}: {e}")
-            
+
             # --- Handle Logic at Event Date (sub_end) ---
-            if sub_end != end_dt:
+            if sub_end != sim_to:
                 # This is a change date
-                todays_changes = quarter_changes[quarter_changes['Date'] == sub_end]
-                for _, row in todays_changes.iterrows():
-                    removed = row.get('Removed Ticker')
-                    # Added ticker logic omitted for Mega 1.0 (Drop Only)
-                    
-                    if pd.notna(removed) and removed in curr_w.index:
-                        print(f"  [Event {sub_end.date()}] Dropping {removed} (Methodology: No Replace)")
-                        curr_w = curr_w.drop(removed)
-                
-                # Re-normalize
-                if curr_w.sum() > 0:
-                    curr_w = curr_w / curr_w.sum()
-                else:
-                    print(f"  Warning: Portfolio empty after drops on {sub_end.date()}")
+                curr_w = drop_removed(
+                    curr_w,
+                    quarter_changes[quarter_changes['Session'] == sub_end],
+                    sub_end,
+                )
 
     mega_values = mega_values.dropna()
     

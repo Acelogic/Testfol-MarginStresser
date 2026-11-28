@@ -247,6 +247,15 @@ def match_positions_to_official(positions, report_date, mapping, membership):
             # issuer-name historical aliases and use the raw symbol only as a
             # fallback (for example AAPL over today's unrelated POAI).
             candidates.append(ticker)
+        # Nasdaq listed some members under a temporary fifth letter (VERITAS
+        # as VRTSE for late filings, C.H. Robinson as CHRWD after a split)
+        # while schedules kept the base symbol.
+        candidates.extend(
+            f"{candidate}{suffix}"
+            for candidate in list(candidates)
+            if len(candidate) == 4
+            for suffix in ("E", "D")
+        )
 
         chosen = next(
             (
@@ -427,7 +436,7 @@ def build_snapshots():
         observed_dates.add(pd.Timestamp(report_date).normalize())
 
     # Independent NDX-tracking funds fill the long gaps between QQQ's annual
-    # schedules in 2000-2009.  Never blend two funds on the same date: their
+    # schedules in 2000-2019.  Never blend two funds on the same date: their
     # share scales differ even though their normalized weights agree.
     index_fund_positions = load_index_fund_positions()
     candidates_by_date = {}
@@ -523,7 +532,7 @@ def build_snapshots():
         coverage = len(mapped & set(official)) / len(official) if official else 0.0
         if form == "NPORT-P" and official and not missing:
             confidence = "A-observed-quarterly"
-        elif source in {"SEC-RYDEX-NDX", "SEC-MORGAN-NDX"} and (
+        elif source in {"SEC-RYDEX-NDX", "SEC-MORGAN-NDX", "SEC-PROFUND-NDX"} and (
             (official and coverage >= 0.90)
             or (not official and len(mapped) >= 75)
         ):

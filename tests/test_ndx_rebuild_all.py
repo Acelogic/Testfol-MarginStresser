@@ -14,7 +14,7 @@ rebuild_all = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(rebuild_all)
 
 
-def test_ndxmega_rebuild_generates_qqup_price_return_then_total_return(monkeypatch):
+def test_ndxmega_rebuild_generates_price_return_then_total_return(monkeypatch):
     calls = []
 
     def capture(script_path, desc, env=None, script_args=None):
@@ -27,7 +27,7 @@ def test_ndxmega_rebuild_generates_qqup_price_return_then_total_return(monkeypat
 
     assert base_env == {"NDX_DATA_SOURCE": "stooq"}
     assert [call[1] for call in calls] == [
-        "Backtest NDX Mega 1.0 Price Return (QQUPSIM)",
+        "Backtest NDX Mega 1.0 Price Return",
         "Backtest NDX Mega 1.0 Total Return",
     ]
     assert calls[0][2] == {
@@ -40,5 +40,5 @@ def test_ndxmega_rebuild_generates_qqup_price_return_then_total_return(monkeypat
     }
 
 
-def test_deep_clean_includes_qqup_price_return_output():
+def test_deep_clean_includes_price_return_output():
     assert "NDXMEGAPRICESIM.csv" in rebuild_all.TOP_LEVEL_SIMULATION_OUTPUTS

@@ -52,6 +52,21 @@ def _load_local_membership(index_symbol):
     return df.sort_values("Date").set_index("Date")
 
 
+def normalize_member_symbols(symbols):
+    """Return member symbols with Nasdaq's pending-removal markers removed.
+
+    Nasdaq lists a security that has stopped trading but is not yet deleted
+    as "$TICKER$" (e.g. "$ESRX$" the day after Express Scripts was acquired).
+    It is still the same member, held at its last price until removal.
+    """
+    normalized = []
+    for symbol in symbols:
+        symbol = str(symbol).strip().strip("$")
+        if symbol and symbol not in normalized:
+            normalized.append(symbol)
+    return normalized
+
+
 def _get_local_constituents(index_symbol, trade_date):
     df = _load_local_membership(index_symbol)
     if df is None or df.empty:
@@ -72,7 +87,7 @@ def _get_local_constituents(index_symbol, trade_date):
     if not isinstance(tickers, str) or not tickers:
         return None
 
-    return [ticker for ticker in tickers.split("|") if ticker]
+    return normalize_member_symbols(tickers.split("|"))
 
 
 def get_official_constituents(index_symbol, trade_date, time_of_day="SOD"):

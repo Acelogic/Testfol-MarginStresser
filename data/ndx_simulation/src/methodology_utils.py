@@ -149,26 +149,26 @@ def apply_ndx30_company_cap(subset_df):
             break
         company_weights[under.index] = under + surplus * under / under.sum()
 
-    for _ in range(50):
-        above = company_weights[company_weights > config.NDX30_SOFT_CAP]
-        if above.empty or above.sum() <= config.NDX30_AGG_LIMIT + 0.001:
+    # Step 2: while companies above 4.5% exceed 48% in aggregate, set the lowest
+    # of them to 4.5% and redistribute the excess pro rata to the companies below
+    # 4.5%, none of which may rise above 4.5%.
+    soft = config.NDX30_SOFT_CAP
+    for _ in range(len(company_weights)):
+        above = company_weights[company_weights > soft + 1e-12]
+        if above.empty or above.sum() <= config.NDX30_AGG_LIMIT + 1e-12:
             break
 
         min_company = above.idxmin()
-        excess = company_weights[min_company] - config.NDX30_SOFT_CAP
-        company_weights[min_company] = config.NDX30_SOFT_CAP
+        excess = company_weights[min_company] - soft
+        company_weights[min_company] = soft
 
-        below = company_weights[company_weights < config.NDX30_SOFT_CAP]
-        if below.empty:
-            break
-
-        room = config.NDX30_SOFT_CAP - below
-        total_room = room.sum()
-        if total_room <= excess:
-            company_weights[below.index] = config.NDX30_SOFT_CAP
-        else:
-            share = excess * (room / total_room)
-            company_weights[below.index] = below + share
+        for _ in range(len(company_weights)):
+            below = company_weights[company_weights < soft - 1e-12]
+            if below.empty or excess <= 1e-12:
+                break
+            raised = below + excess * below / below.sum()
+            excess = float((raised - soft).clip(lower=0).sum())
+            company_weights[below.index] = raised.clip(upper=soft)
 
     return project_company_weights_to_tickers(weighted, company_weights)
 

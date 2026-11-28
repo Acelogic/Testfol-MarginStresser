@@ -58,6 +58,7 @@ DEFAULT_INDIVIDUAL_2X_EXPENSE_RATIO = 0.92
 # Keep this aligned with data/ndx_simulation/src/config.py without importing that
 # script-style module into the app package.
 DUAL_CLASS_GROUPS = {
+    "CMCSK": "CMCSA",
     "GOOG": "GOOGL",
     "FOXA": "FOX",
     "LBTYA": "LBTYK",
@@ -315,7 +316,19 @@ def _annual_rows_for_range(start_date, end_date) -> pd.DataFrame:
     selected_indices.extend(int(idx) for idx in in_range.index)
 
     selected_indices = list(dict.fromkeys(selected_indices))
-    return df.loc[selected_indices].sort_values("Date") if selected_indices else pd.DataFrame()
+    selected = df.loc[selected_indices].sort_values("Date").copy()
+    # PriceTickers in old constituent CSVs are grouped and sorted, so cannot
+    # be zipped to Tickers. Join the dated parent records by security identity.
+    pricing = load_ndx_quarterly_weights().set_index(["Date", "Ticker"])["PriceTicker"]
+    symbols_by_event = []
+    for row in selected.itertuples():
+        symbols = []
+        for ticker in _parse_pipe_list(row.Tickers):
+            price_ticker = pricing.get((row.Date, ticker), ticker)
+            symbols.append(ticker if price_ticker == "QQQ" else price_ticker)
+        symbols_by_event.append("|".join(symbols))
+    selected["PricingSymbols"] = symbols_by_event
+    return selected
 
 
 def _ndx_top_rows_for_range(start_date, end_date) -> pd.DataFrame:
@@ -406,12 +419,13 @@ def _top_unique_company_records(row: pd.Series, top_n: int) -> list[dict[str, fl
     if not tickers:
         return []
 
+    pricing = _parse_pipe_list(row.get("PricingSymbols")) or tickers
     records = []
     for rank, ticker in enumerate(tickers):
         weight = weights[rank] if rank < len(weights) else 0.0
         records.append(
             {
-                "Ticker": ticker,
+                "Ticker": pricing[rank],
                 "Company": _canonical_company(ticker),
                 "Weight": float(weight),
                 "Rank": rank,

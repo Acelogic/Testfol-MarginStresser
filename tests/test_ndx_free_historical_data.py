@@ -118,3 +118,87 @@ def test_cmu_split_normalization_removes_two_for_one_jump():
 
     assert corrections == 1
     assert abs(normalized.iloc[1] / normalized.iloc[0] - 1.02) < 1e-12
+
+
+def test_free_history_merge_never_adds_dates(monkeypatch):
+    sessions = pd.to_datetime(["2001-01-05", "2001-01-08"])
+    prices = pd.DataFrame({"MSFT": [50.0, 51.0]}, index=sessions)
+    # Monthly histories are interpolated onto every calendar day.
+    archive = pd.DataFrame(
+        {"WCOM": [10.0, 9.9, 9.8, 9.7]},
+        index=pd.date_range("2001-01-05", "2001-01-08", freq="D"),
+    )
+    monkeypatch.setattr(free_price_history, "load_free_history", lambda adjust_prices=True: archive)
+
+    merged = free_price_history.merge_free_history_prices(prices)
+
+    assert merged.index.equals(sessions)
+    assert merged.loc["2001-01-08", "WCOM"] == 9.7
+
+
+def test_drop_non_market_dates_removes_weekends_holidays_and_closures():
+    index = pd.to_datetime(
+        [
+            "2001-09-10",  # Monday session
+            "2001-09-12",  # market closed after 9/11, with a stray vendor print
+            "2001-09-15",  # Saturday
+            "2001-09-17",  # reopening session
+            "2017-04-14",  # Good Friday, with a stray vendor print
+        ]
+    )
+    frame = pd.DataFrame(
+        {
+            "MSFT": [30.0, 29.0, None, 28.0, 65.0],
+            "WCOM": [10.0, 9.9, 9.8, 9.7, None],
+        },
+        index=index,
+    )
+
+    result = free_price_history.drop_non_market_dates(frame)
+
+    assert list(result.index) == [pd.Timestamp("2001-09-10"), pd.Timestamp("2001-09-17")]
+
+
+def test_drop_non_market_dates_without_calendar_keeps_daily_market_rows(monkeypatch):
+    monkeypatch.setattr(free_price_history, "_xnys_session_mask", lambda index: None)
+    index = pd.to_datetime(["2001-01-05", "2001-01-06", "2001-01-08"])
+    frame = pd.DataFrame({"MSFT": [50.0, None, 51.0], "WCOM": [10.0, 9.9, 9.8]}, index=index)
+
+    result = free_price_history.drop_non_market_dates(frame)
+
+    assert list(result.index) == [pd.Timestamp("2001-01-05"), pd.Timestamp("2001-01-08")]
+
+
+def test_drop_non_market_dates_handles_timezone_aware_indexes():
+    index = pd.DatetimeIndex(["2001-09-10", "2001-09-12", "2001-09-17"]).tz_localize("America/New_York")
+    frame = pd.DataFrame({"MSFT": [30.0, 29.0, 28.0]}, index=index)
+
+    result = free_price_history.drop_non_market_dates(frame)
+
+    assert [ts.date().isoformat() for ts in result.index] == ["2001-09-10", "2001-09-17"]
+
+
+def test_rydex_parser_reads_split_heading_footnotes_and_share_class_names():
+    filing = """
+    <html><body>
+    <p>NASDAQ-100</p><p>®</p><p>FUND</p><p>SCHEDULE OF INVESTMENTS</p>
+    <p>(Unaudited)</p><p>December 31, 2015</p><p>Shares</p><p>Value</p>
+    <p>Apple, Inc.</p><p>100</p><p>10,000</p>
+    <p>Alphabet, Inc.</p><p>—</p><p>Class</p><p>C</p><p>*</p><p>10</p><p>7,000</p>
+    <p>Amazon.com, Inc.</p><p>*</p><p>20</p><p>13,000</p>
+    <p>Nova Fund</p><p>SCHEDULE OF INVESTMENTS</p>
+    <p>Other Co.</p><p>5</p><p>500</p>
+    </body></html>
+    """.encode("utf-8")
+
+    rows = sec_index_fund_holdings.parse_filing(filing, "SEC-RYDEX-NDX")
+
+    parsed = {(row["Company"], row["Shares"], row["Value"]) for row in rows}
+    assert {
+        ("Apple, Inc", 100.0, 10000.0),
+        ("Alphabet, Inc. — Class C", 10.0, 7000.0),
+        ("Amazon.com, Inc", 20.0, 13000.0),
+    } <= parsed
+    # Headers must not merge into an issuer name or swallow its row, and the
+    # next fund's schedule is excluded.
+    assert not any("Shares" in name or "Other Co" in name for name, _, _ in parsed)

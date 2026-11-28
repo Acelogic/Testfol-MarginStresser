@@ -1,9 +1,16 @@
+import numpy as np
 import yfinance as yf
 import pandas as pd
 import os
 import config
 from datetime import datetime
-from free_price_history import merge_free_history_prices
+from free_price_history import (
+    _holding_anchors,
+    drop_non_market_dates,
+    is_other_security,
+    merge_free_history_prices,
+    replace_with_archive,
+)
 
 # Global data source setting (can be overridden by environment variable)
 DATA_SOURCE = os.environ.get('NDX_DATA_SOURCE', 'yfinance')
@@ -41,8 +48,8 @@ def get_price_data(
         source = 'yfinance'
     
     # Use different cache files for different sources and return conventions.
-    # The ordinary simulations use dividend-adjusted prices (total return). The
-    # QQUP backfill needs raw closes because QQUP targets the price index.
+    # The ordinary simulations use dividend-adjusted prices (total return). Raw
+    # closes feed weight valuation and the NDXMEGA price-return reconstruction.
     if source == 'polygon':
         cache_file = config.PRICE_CACHE_FILE.replace('.pkl', '_polygon.pkl')
     elif source == 'stooq':
@@ -75,10 +82,11 @@ def get_price_data(
             # A cache created before archived-delisted support was added may be
             # fresh by date but incomplete by security. Merge the local
             # Wayback corpus before evaluating requested coverage.
-            non_null_before_archives = int(df.notna().sum().sum())
+            before_archives = df.copy()
             df = merge_free_history_prices(df, adjust_prices=adjust_prices)
             df = merge_wayback_prices(df, adjust_prices=adjust_prices)
-            if int(df.notna().sum().sum()) != non_null_before_archives:
+            # Save repairs too: a corrected value leaves the non-null count unchanged.
+            if not df.equals(before_archives):
                 df.to_pickle(cache_file)
 
             latest_cached_date = pd.Timestamp(df.index.max())
@@ -126,8 +134,10 @@ def get_price_data(
                         tickers, start_date, cache_file, source, api_key, adjust_prices
                     )
                 print(f"Cache starts {df.index[0].date()}, close enough to {start_date}. Using cache.")
-                 
-            return df
+
+            # Caches written before archives stopped adding dates still carry
+            # interpolated-only weekend/holiday rows.
+            return drop_non_market_dates(df)
             
         except Exception as e:
             print(f"Error loading cache: {e}. Downloading fresh...")
@@ -214,10 +224,89 @@ def download_and_cache(
 
     # Apply successor ticker fallback only after every direct source is merged.
     df = apply_successor_fallback(df, adjust_prices=adjust_prices)
+    df = drop_non_market_dates(df)
 
     df.to_pickle(cache_file)
     print(f"Saved {len(df.columns)} tickers to cache: {cache_file}")
     return df
+
+
+def _true_runs(mask):
+    """Yield (start, end) positions of consecutive True values."""
+    values = mask.to_numpy()
+    start = None
+    for position, flag in enumerate(values):
+        if flag and start is None:
+            start = position
+        elif not flag and start is not None:
+            yield start, position - 1
+            start = None
+    if start is not None:
+        yield start, len(values) - 1
+
+
+def _checked_archive_fill(column, archive, tolerance=1.5):
+    """Fill gaps from an archive so each patch joins the real prices around it.
+
+    Archived pages were captured at different times, so a patch can sit on
+    another split/adjustment base (GENZ read 49.31 between 7.41 and 7.34). A
+    patch whose edge jumps by more than ``tolerance`` against the adjacent real
+    close is rescaled by the archive's own price on that real day; without one
+    it stays missing. Earlier copies of archive values are re-checked the same
+    way. Patches that join smoothly are filled as-is.
+    """
+    column = column.copy()
+    archive = archive.reindex(column.index)
+    copied = column.notna() & archive.notna() & (column == archive)
+    column[copied] = np.nan
+    real = column.copy()
+    filled = 0
+    for start, end in _true_runs(column.isna() & archive.notna()):
+        values = archive.iloc[start : end + 1]
+        edges = []
+        if start > 0 and pd.notna(real.iloc[start - 1]):
+            edges.append((start - 1, values.iloc[0]))
+        if end + 1 < len(real) and pd.notna(real.iloc[end + 1]):
+            edges.append((end + 1, values.iloc[-1]))
+        jumps = [abs(np.log(edge_value / real.iloc[position])) for position, edge_value in edges]
+        if any(jump > np.log(tolerance) for jump in jumps):
+            scales = [
+                real.iloc[position] / archive.iloc[position]
+                for position, _ in edges
+                if pd.notna(archive.iloc[position]) and archive.iloc[position] > 0
+            ]
+            if not scales:
+                continue
+            values = values * float(np.median(scales))
+            jumps = [
+                abs(np.log(edge_value * float(np.median(scales)) / real.iloc[position]))
+                for position, edge_value in edges
+            ]
+            if any(jump > np.log(tolerance) for jump in jumps):
+                continue
+        column.iloc[start : end + 1] = values.to_numpy()
+        filled += end - start + 1
+    return column, filled
+
+
+OBSERVED_SOURCES = {"yahoo-table", "yahoo-quote", "sec-holdings", "sec-filing"}
+
+
+def _mixes_bases(column, observed, *, min_overlap=20, tolerance=0.05):
+    """True when ``column`` is not a constant multiple of observed closes.
+
+    A rebuilt archive's observed closes sit on one split basis. An older
+    cached copy whose ratio to them drifts by more than ``tolerance`` mixes
+    bases (PIXR's earlier scrape kept raw closes across its 2005 split).
+    """
+    if observed is None:
+        return False
+    common = pd.concat([pd.to_numeric(column, errors="coerce"), observed], axis=1, join="inner").dropna()
+    common = common[(common.iloc[:, 0] > 0) & (common.iloc[:, 1] > 0)]
+    if len(common) < min_overlap:
+        return False
+    ratio = np.log(common.iloc[:, 0] / common.iloc[:, 1])
+    return bool(ratio.max() - ratio.min() > np.log1p(tolerance))
 
 
 def merge_wayback_prices(df, adjust_prices=True):
@@ -250,7 +339,8 @@ def merge_wayback_prices(df, adjust_prices=True):
     all_tickers_needed = set(df.columns)
     missing_before = {t for t in all_tickers_needed if df[t].isna().all()}
 
-    added, gap_filled, skipped = [], [], []
+    added, gap_filled, skipped, replaced = [], [], [], []
+    anchors = _holding_anchors()
 
     for fname in csv_files:
         ticker = fname.replace('.csv', '').upper()
@@ -268,14 +358,22 @@ def merge_wayback_prices(df, adjust_prices=True):
         if series.empty:
             continue
 
-        if ticker in df.columns:
-            # Gap-fill only — don't overwrite existing data
-            na_mask = df[ticker].isna()
-            overlap = na_mask.index.intersection(series.index)
-            fillable = na_mask.loc[overlap] & series.reindex(overlap).notna()
-            if fillable.any():
-                df.loc[fillable[fillable].index, ticker] = series.reindex(fillable[fillable].index)
-                gap_filled.append((ticker, int(fillable.sum())))
+        observed = series[wb["Source"].reindex(series.index).isin(OBSERVED_SOURCES)] if "Source" in wb else None
+        if ticker in df.columns and (
+            is_other_security(df[ticker], series, anchors[anchors["Ticker"] == ticker])
+            or _mixes_bases(df[ticker], observed)
+        ):
+            # Pages archived while the symbol was live identify the security;
+            # the existing column (an acquirer's history, or an older scrape
+            # that missed a split) is replaced.
+            df[ticker] = replace_with_archive(df[ticker], series.reindex(df.index))
+            replaced.append(ticker)
+        elif ticker in df.columns:
+            # Gap-fill only — don't overwrite existing data.
+            column, filled = _checked_archive_fill(df[ticker], series)
+            df[ticker] = column
+            if filled:
+                gap_filled.append((ticker, filled))
             else:
                 skipped.append(ticker)
         else:
@@ -287,6 +385,11 @@ def merge_wayback_prices(df, adjust_prices=True):
     missing_after = {t for t in all_tickers_needed if df[t].isna().all()}
     recovered = missing_before - missing_after
 
+    if replaced:
+        print(
+            "\n  [Wayback Machine] These columns followed another security or mixed "
+            f"split bases; archived pages used instead: {', '.join(replaced)}"
+        )
     total = len(added) + len(gap_filled)
     if total:
         print(f"\n  [Wayback Machine] Merged {total} tickers from {wayback_dir}")

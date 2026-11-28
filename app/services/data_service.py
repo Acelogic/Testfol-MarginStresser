@@ -28,10 +28,16 @@ NDX_MEGA_FRED_SERIES = {
     Tickers.NDXMEGASIM: "NASDAQNDXMEGAT",
     Tickers.NDXMEGA2SIM: "NASDAQNDXMEGA2T",
 }
-QQUP_UNDERLYING_FRED_SERIES = "NASDAQNDXMEGA"
+# QQUP's pre-inception backfill compounds 2x the NDXMEGA *total* return: like
+# QLD and SSO, its swaps and stock positions earn the index dividends. Over
+# 2006-2026 a total-return model tracks QLD within -0.31%/yr and SSO within
+# -0.07%/yr, while a price-return model misses by +1.8 and +3.8%/yr.
+QQUP_UNDERLYING_CSV = "data/NDXMEGASIM.csv"
+QQUP_UNDERLYING_FRED_SERIES = "NASDAQNDXMEGAT"
 QQUP_LEVERAGE = 2.0
 QQUP_SWAP_EXPOSURE = 1.10
-QQUP_SPREAD_PCT = 0.40
+# Retain the spread calibrated on the 2025-06-13 through 2026-10-15 window.
+QQUP_SPREAD_PCT = 1.30
 QQUP_EXPENSE_PCT = 0.95
 
 
@@ -46,7 +52,7 @@ def _local_reconstruction_cache_fingerprint(tickers: list[str]) -> dict[str, str
     if Tickers.NDX30SIM in bases:
         filenames.add("NDX30SIM.csv")
     if Tickers.QQUPSIM in bases:
-        filenames.add("NDXMEGAPRICESIM.csv")
+        filenames.add(os.path.basename(QQUP_UNDERLYING_CSV))
 
     data_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../data"))
     fingerprint: dict[str, str] = {}
@@ -111,7 +117,7 @@ def _build_testfol_leveraged_price_series(
     spread_pct: float = QQUP_SPREAD_PCT,
     expense_pct: float = QQUP_EXPENSE_PCT,
 ) -> pd.Series:
-    """Build a Testfol-compatible synthetic LETF level from price-index returns."""
+    """Build the pre-launch QQUP model, booking carry through the next exchange session."""
     underlying = pd.to_numeric(pd.Series(underlying_series, copy=True), errors="coerce").dropna()
     if underlying.empty:
         return pd.Series(dtype=float, name=name)
@@ -119,7 +125,20 @@ def _build_testfol_leveraged_price_series(
         underlying.index = pd.to_datetime(underlying.index)
     if underlying.index.tz is not None:
         underlying.index = underlying.index.tz_localize(None)
+    underlying.index = underlying.index.normalize()
     underlying = underlying[~underlying.index.duplicated(keep="last")].sort_index()
+
+    # Look beyond the final quote so a run ending on Friday charges the same
+    # weekend or holiday carry as a longer run containing that Friday.
+    sessions = _xnys_sessions(underlying.index[0], underlying.index[-1] + pd.Timedelta(days=14))
+    quoted = underlying.index[underlying.index.isin(sessions)]
+    if quoted.empty:
+        return pd.Series(dtype=float, name=name)
+    session_dates = sessions.to_series()
+    days_to_next = (session_dates.shift(-1) - session_dates).dt.days.loc[quoted[0]:quoted[-1]]
+    # Accrue costs even on an exchange session with a missing price. Expose
+    # only quoted levels and recognize the price move at the next observation.
+    underlying = underlying.reindex(days_to_next.index).ffill()
 
     if annual_funding_pct is None or annual_funding_pct.empty:
         funding_pct = pd.Series(4.0, index=underlying.index)
@@ -134,18 +153,16 @@ def _build_testfol_leveraged_price_series(
         funding_pct = funding_pct.sort_index().reindex(underlying.index, method="ffill").fillna(4.0)
 
     underlying_returns = underlying.pct_change(fill_method=None)
-    funding_daily = (funding_pct / 100.0) / 252.0
-    spread_daily = (spread_pct / 100.0) / 252.0
-    expense_daily = (expense_pct / 100.0) / 252.0
+    financing_per_calendar_day = swap_exposure * (leverage - 1.0) * (funding_pct + spread_pct) / 100 / 360
+    expenses_per_calendar_day = expense_pct / 100 / 365
     leveraged_returns = (
         leverage * underlying_returns
-        - swap_exposure * (leverage - 1.0) * (funding_daily + spread_daily)
-        - expense_daily
+        - days_to_next * (financing_per_calendar_day + expenses_per_calendar_day)
     ).clip(lower=-1.0)
 
     # The first row is a level anchor, not an investable return interval.
     leveraged_returns.iloc[0] = 0.0
-    return (100.0 * (1.0 + leveraged_returns).cumprod()).rename(name)
+    return (100.0 * (1.0 + leveraged_returns).cumprod()).reindex(quoted).rename(name)
 
 
 def _normalize_date_str(value) -> str:
@@ -262,6 +279,24 @@ def _xnys_sessions(start_date: pd.Timestamp, end_date: pd.Timestamp) -> pd.Datet
         return pd.bdate_range(start_date, end_date)
 
 
+def _restrict_to_market_sessions(prices):
+    """Drop non-NYSE-session rows (weekends, holidays) from a local price history.
+
+    Dropping a row from a level series keeps every cumulative return; the
+    move recorded on a non-session row folds into the next session. Leaving
+    such rows in place breaks mixed portfolios: every other sleeve has no
+    price there, so the following session's return becomes NaN and is dropped.
+    """
+    if prices is None or len(prices) == 0:
+        return prices
+    index = pd.DatetimeIndex(prices.index)
+    if index.tz is not None:
+        index = index.tz_localize(None)  # keep each timestamp's local calendar date
+    sessions = _xnys_sessions(index.min().normalize(), index.max().normalize())
+    keep = index.normalize().isin(sessions)
+    return prices if bool(keep.all()) else prices.loc[keep]
+
+
 def _build_total_return_from_annual_rates(
     annual_rates: pd.Series | None,
     start_date: str,
@@ -349,7 +384,45 @@ def _load_ndx_price_cache() -> pd.DataFrame:
         prices.index = prices.index.tz_localize(None)
     prices = prices.sort_index()
     prices.columns = [str(col).strip().upper() for col in prices.columns]
-    return prices
+    return _restrict_to_market_sessions(prices)
+
+
+def ndx_rotation_prices(provider_prices, stock_tickers, start_date, end_date):
+    """Price annual selections from dated NDX histories, extending with live quotes at a common close."""
+    sessions = _xnys_sessions(pd.Timestamp(start_date), pd.Timestamp(end_date))
+    result = provider_prices.reindex(sessions).copy()
+    archive = _load_ndx_price_cache()
+    if archive.empty:
+        return result
+    path = os.path.join(os.path.dirname(__file__), "../../data/ndx_simulation/data/assets/annual_rotation_price_supplements.csv")
+    supplements = pd.read_csv(path, parse_dates=["Date", "AnchorDate"])
+    for ticker in stock_tickers:
+        if ticker not in archive:
+            continue
+        historical = archive[ticker].dropna().copy()
+        # The supplement is quoted on the documented on-date share basis.
+        # Map it to the adjusted level used by this copy of the archive.
+        extra = supplements.loc[supplements["Ticker"].eq(ticker)]
+        for (anchor, anchor_close), rows in extra.groupby(["AnchorDate", "AnchorClose"]):
+            if anchor in historical.index:
+                levels = rows.set_index("Date")["Close"] * (historical.loc[anchor] / anchor_close)
+                historical = historical.combine_first(levels)
+        if historical.empty:
+            continue
+        live = result[ticker].dropna() if ticker in result else pd.Series(index=sessions[:0], dtype=float)
+        if sessions.empty or historical.index.max() < sessions.min():
+            # This window falls entirely within the provider history.
+            continue
+        common = historical.index.intersection(live.index)
+        tail = live.iloc[:0]
+        if len(common):
+            anchor = common.max()
+            # Only a shared close can link price scales across a handoff.
+            tail = live.loc[live.index > historical.index.max()] * (historical.loc[anchor] / live.loc[anchor])
+        result[ticker] = pd.concat([historical, tail]).reindex(sessions)
+    # Retain missing interior sessions for the engine to validate. Outside
+    # the observation window no component can supply a closing valuation.
+    return result.loc[result.first_valid_index():result.last_valid_index()]
 
 
 def _local_ndx_price_cache_fallback(ticker: str, start_date: str, end_date: str) -> pd.Series | None:
@@ -380,6 +453,7 @@ def fetch_component_data(tickers: list[str], start_date, end_date, *, sync_end: 
     unique_bases = list(dict.fromkeys(ticker.split("?")[0] for ticker in unique_tickers))
     sd_str = _normalize_date_str(start_date)
     ed_str = _normalize_date_str(end_date)
+    provider = get_price_provider()
 
     cache_payload = json.dumps(
         {
@@ -387,7 +461,8 @@ def fetch_component_data(tickers: list[str], start_date, end_date, *, sync_end: 
             "start_date": sd_str,
             "end_date": ed_str,
             "sync_end": sync_end,
-            "sync_policy": "requested-window-v8-local-reconstruction-fingerprint",
+            "sync_policy": "requested-window-v12-qqup-calendar-carry",
+            "provider": str(getattr(provider, "name", type(provider).__name__)),
             "local_reconstruction": _local_reconstruction_cache_fingerprint(unique_bases),
         },
         sort_keys=True,
@@ -398,7 +473,6 @@ def fetch_component_data(tickers: list[str], start_date, end_date, *, sync_end: 
         return cached
 
     combined_prices: dict[str, pd.Series] = {}
-    provider = get_price_provider()
     today_str = pd.Timestamp.now().strftime("%Y-%m-%d")
 
     proxy_tickers: list[str] = []
@@ -437,35 +511,38 @@ def fetch_component_data(tickers: list[str], start_date, end_date, *, sync_end: 
 
     for base in unique_bases:
         try:
-            # SPECIAL: QQUPSIM — reconstructed price index -> official price
-            # index -> actual QQUP adjusted returns. The 0.95% fund expense is
-            # applied only to the synthetic pre-inception interval.
+            # SPECIAL: QQUPSIM — reconstructed total-return index -> official
+            # total-return index -> actual QQUP adjusted returns. Financing and
+            # the 0.95% fund expense apply only to the synthetic pre-inception
+            # interval.
             if base == Tickers.QQUPSIM:
                 try:
-                    csv_path = "data/NDXMEGAPRICESIM.csv"
-                    local_price_index = pd.Series(dtype=float)
+                    csv_path = QQUP_UNDERLYING_CSV
+                    local_index = pd.Series(dtype=float)
                     if os.path.exists(csv_path):
                         local_df = pd.read_csv(csv_path)
                         if "Date" in local_df.columns:
                             local_df["Date"] = pd.to_datetime(local_df["Date"])
                             local_df = local_df.set_index("Date")
                         if "Close" in local_df.columns:
-                            local_price_index = local_df["Close"].dropna().sort_index()
+                            local_index = _restrict_to_market_sessions(
+                                local_df["Close"].dropna().sort_index()
+                            )
                     else:
                         warnings.warn(f"{base} requested but {csv_path} not found.")
 
-                    official_price_index = _get_fred_series(
+                    official_index = _get_fred_series(
                         QQUP_UNDERLYING_FRED_SERIES,
                         f"{QQUP_UNDERLYING_FRED_SERIES}.csv",
                         max_age_days=1,
                     )
-                    price_index = _splice_official_total_return(
-                        local_price_index,
-                        official_price_index if official_price_index is not None else pd.Series(dtype=float),
+                    underlying_index = _splice_official_total_return(
+                        local_index,
+                        official_index if official_index is not None else pd.Series(dtype=float),
                         name=QQUP_UNDERLYING_FRED_SERIES,
                     )
                     synthetic_qqup = _build_testfol_leveraged_price_series(
-                        price_index,
+                        underlying_index,
                         get_fed_funds_rate(),
                         name=base,
                     )
@@ -493,7 +570,7 @@ def fetch_component_data(tickers: list[str], start_date, end_date, *, sync_end: 
                             _df["Date"] = pd.to_datetime(_df["Date"])
                             _df = _df.set_index("Date")
                         if "Close" in _df.columns:
-                            df_sim = _df["Close"].sort_index()
+                            df_sim = _restrict_to_market_sessions(_df["Close"].sort_index())
                     else:
                         warnings.warn(f"{base} requested but {csv_path} not found.")
 
@@ -501,21 +578,9 @@ def fetch_component_data(tickers: list[str], start_date, end_date, *, sync_end: 
                     if not proxy_prices.empty and "QTOP" in proxy_prices.columns:
                         qtop_series = proxy_prices["QTOP"].dropna().sort_index()
 
-                    if not qtop_series.empty and not df_sim.empty:
-                        splice_date = qtop_series.index[0]
-                        sim_part = df_sim[df_sim.index < splice_date]
-                        if not sim_part.empty:
-                            sim_end_val = sim_part.iloc[-1]
-                            qtop_start_val = qtop_series.iloc[0]
-                            scale_factor = qtop_start_val / sim_end_val if sim_end_val != 0 else 1.0
-                            combined_prices[base] = pd.concat([sim_part * scale_factor, qtop_series])
-                        else:
-                            combined_prices[base] = qtop_series
-                    elif not df_sim.empty:
-                        combined_prices[base] = df_sim
-                    elif not qtop_series.empty:
-                        combined_prices[base] = qtop_series
-
+                    combined_prices[base] = _splice_official_total_return(
+                        df_sim, qtop_series, name=base,
+                    )
                     continue
                 except Exception as e:
                     raise RuntimeError(f"Failed to load/splice NDX30SIM: {e}")
@@ -548,7 +613,7 @@ def fetch_component_data(tickers: list[str], start_date, end_date, *, sync_end: 
                             warnings.warn(f"{base}.csv missing 'Close' column")
                             df_sim = pd.DataFrame()
                         else:
-                            df_sim = df_sim["Close"].sort_index()
+                            df_sim = _restrict_to_market_sessions(df_sim["Close"].sort_index())
                     else:
                         warnings.warn(f"{base} requested but {csv_path} not found.")
 

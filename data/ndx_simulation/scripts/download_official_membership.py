@@ -31,6 +31,36 @@ VERIFIED_FIRST_AVAILABLE_DATES = {
 }
 
 
+def normalize_members(tickers, names):
+    """Strip Nasdaq's pending-removal marker and keep each member once.
+
+    A member that has stopped trading but is not yet deleted is listed as
+    "$TICKER$"; it is the same member, so it keeps its ticker and name.
+    """
+    seen, out_tickers, out_names = set(), [], []
+    for ticker, name in zip(tickers, names):
+        ticker = str(ticker).strip().strip("$")
+        if ticker and ticker not in seen:
+            seen.add(ticker)
+            out_tickers.append(ticker)
+            out_names.append(name)
+    return out_tickers, out_names
+
+
+def normalize_daily_file(daily_df):
+    """Apply normalize_members to every row of a saved daily membership file."""
+    daily_df = daily_df.copy()
+    for index, row in daily_df.iterrows():
+        tickers, names = normalize_members(
+            str(row["Tickers"]).split("|"),
+            str(row.get("Names", "")).split("|") if isinstance(row.get("Names"), str) else [""] * len(str(row["Tickers"]).split("|")),
+        )
+        daily_df.at[index, "Tickers"] = "|".join(tickers)
+        daily_df.at[index, "Names"] = "|".join(str(n) for n in names)
+        daily_df.at[index, "Count"] = len(tickers)
+    return daily_df
+
+
 def fetch_snapshot(index_symbol, trade_date):
     trade_date = pd.Timestamp(trade_date).date().isoformat()
     last_error = None
@@ -45,8 +75,10 @@ def fetch_snapshot(index_symbol, trade_date):
             response.raise_for_status()
             payload = response.json()
             rows = payload.get("aaData", [])
-            tickers = [row.get("Symbol") for row in rows if row.get("Symbol")]
-            names = [row.get("Name") for row in rows if row.get("Symbol")]
+            tickers, names = normalize_members(
+                [row.get("Symbol") for row in rows if row.get("Symbol")],
+                [row.get("Name") for row in rows if row.get("Symbol")],
+            )
             return {
                 "Date": trade_date,
                 "Count": len(tickers),

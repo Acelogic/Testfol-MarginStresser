@@ -68,7 +68,7 @@ export TESTFOL_PASSWORD="..."
 
 | Variable | Purpose |
 |---|---|
-| `POLYGON_API_KEY` | Enables Polygon.io as the first standard-price provider. |
+| `POLYGON_API_KEY` | Enables Polygon (Massive) as the first standard-price provider. The price provider also reads this key from a project-root `.env` file, which Git ignores. Restart the app after adding the key. |
 | `TESTFOL_API_KEY` | Supplies an existing Testfol bearer token. |
 | `TESTFOL_EMAIL` / `TESTFOL_PASSWORD` | Optional Testfol sign-in credentials when no token is supplied. |
 | `TESTFOL_DEBUG` | Enables additional local-engine diagnostic output. |
@@ -127,12 +127,34 @@ Dynamic Nasdaq tickers such as `NDX_TOP2_ANN`, `NDX_TOP8_ANN`, and `NDXMEGA_TOP8
 
 `QQUPSIM` is a realized-tracker series designed to approximate the traded QQUP product across its full history:
 
-1. Reconstructed NDXMEGA **price-return** history before an official index series is available.
-2. Official `NASDAQNDXMEGA` price-index returns after the first common anchor.
-3. A Testfol-compatible daily 2x calculation using DFF financing, `SW=1.10`, `SP=0.40`, and one `E=0.95` deduction before fund inception.
-4. Actual adjusted QQUP returns once the fund begins trading, without deducting its expense ratio a second time.
+1. Reconstructed NDXMEGA **total-return** history before an official index series is available.
+2. Official `NASDAQNDXMEGAT` total-return index returns after the first common anchor.
+3. Daily 2x index returns before the fund starts trading. At each modeled close, financing accrues through the next exchange session at `1.10 × (DFF + 1.30%) × calendar days / 360`. The fund expense accrues at `0.95% × calendar days / 365`. The first price sets the starting level.
+4. Actual adjusted QQUP returns once the fund begins trading, without deducting its expense ratio a second time. The Polygon path reinvests each USD cash distribution at the ex-dividend date's closing price using split-adjusted prices and payouts. The yfinance path uses its adjusted close.
 
-Use `NDXMEGASIM?L=2&E=0.95` when you intentionally want a theoretical leveraged **total-return** index instead. The two series are not interchangeable because applying an expense ratio cannot remove dividends already included in `NDXMEGASIM`.
+Run `.venv/bin/python scripts/compare_qqup_total_returns.py --end YYYY-MM-DD --output-dir /tmp/qqup` to compare the app's live Polygon and yfinance paths with ProShares NAV total return. Add `--replay` to exercise the Polygon calculation with published Nasdaq closes and ProShares distributions. Each run saves source inputs, daily levels on common trading dates, and a summary.
+
+The total-return base matches how ProShares' 2x funds actually perform: from 2006 to 2026, a 2x total-return model tracks QLD within -0.31%/yr and SSO within -0.07%/yr, while a 2x price-return model misses by +1.8%/yr and +3.8%/yr (the funds earn the index dividends through their swaps and holdings). The 1.30% spread is fitted to QQUP's own record against `NASDAQNDXMEGAT`; QQUP carries about 0.7%/yr more financing friction than QLD over the same window.
+
+Use `NDXMEGASIM?L=2&E=0.95` for the theoretical leveraged index with Testfol's default `SP=0.40`; it runs about 1%/yr ahead of QQUP's realized costs.
+
+### NDXMEGASPLIT with expenses
+
+The `NDXMEGASPLIT (w/ ERs)` preset holds 60% `QQUPSIM`, 20% gold (`GLDSIM?E=0.40`), 15% international stocks (`VXUSSIM?E=0.05`), and 5% in a daily 3× Nasdaq-100 proxy (`QQQSIM?L=3&E=0.82`). It rebalances at the first trading close each January. QQUP targets twice the daily return of the companies that make up roughly the largest 45% of Nasdaq-100 index weight. The number of companies varies. Together, the two leveraged holdings give the portfolio about 135% Nasdaq-linked daily exposure at rebalance (`60% × 2 + 5% × 3`). [Nasdaq index methodology](https://indexes.nasdaq.com/docs/NDXMEGA%20Methodology.pdf)
+
+The January 1, 2004 through November 27, 2026 backtest grew $10,000 to **$1,079,118** before investor taxes. January 1 was a market holiday. The app uses the December 31 close as its starting value and includes the January 2 return. The comparison below changes only the allocation of the remaining 35%. QQUP returns before June 2025 and international stock returns before VXUS launched in 2011 use historical proxies. [ProShares QQUP](https://www.proshares.com/our-etfs/leveraged-and-inverse/qqup) · [Vanguard VXUS factsheet](https://institutional.vanguard.com/assets/corp/fund_communications/pdf_publish/us-products/fact-sheet/F3369.pdf)
+
+| Allocation of the remaining 35% | Pre-tax CAGR | Maximum drawdown |
+|---|---:|---:|
+| 20% gold / 15% international stocks (preset) | 22.67% | −68.17% |
+| 25% gold / 10% international stocks | 23.00% | −65.78% |
+| 20% gold / 15% U.S. consumer staples (XLP) | 23.44% | −64.30% |
+
+International stocks diversify exposure across countries, but can fall alongside U.S. stocks in a global selloff. Between the preset's November 6, 2007 peak and March 9, 2009 trough, GLD gained 11.2%, the international proxy fell 60.6%, and XLP fell 29.2%. Across monthly total returns from February 2011 through October 2026, correlation with QQQ was 0.73 for VXUS, 0.42 for XLP, and 0.11 for GLD. Gold also has limits as a short-term inflation hedge. [Research on gold and inflation](https://www.nber.org/papers/w18706)
+
+The 35% allocation can shrink between rebalances. By November 19, 2021, gold and international stocks together accounted for only 21.1% of the portfolio, just before a 52.8% drawdown.
+
+To reproduce the table, load the preset in the **Portfolio** tab. Set the dates above, starting value to $10,000, cash flow to $0, and **Re-invest Divs** on. For each alternative, load another copy and edit the gold and international rows. For the staples variant, replace the entire international ticker with `XLP` at 15%. Select **Run Backtest** and compare **Gross CAGR** and **Max Drawdown**. The XLP row uses yfinance dividend-adjusted prices. To reproduce it, launch with yfinance as the standard-price provider (omit `POLYGON_API_KEY` from the environment and project `.env`). A provider with shorter XLP history shifts every portfolio in the same run to a later common start.
 
 ## Architecture
 
@@ -211,14 +233,14 @@ The NDX reconstruction pipeline combines:
 - Free WIKI, CMU, Stooq, and other historical-price archives for delisted securities
 - Explicit mappings and identity checks for renamed, acquired, and recycled tickers
 
-The reconstruction retains source manifests, dated holdings snapshots, price-coverage diagnostics, and benchmark validation instead of hiding unavailable securities behind silent substitutions.
+The reconstruction retains source manifests, dated holdings snapshots, price-coverage diagnostics, and benchmark validation instead of hiding unavailable securities behind silent substitutions. Nasdaq's published NDXMEGA back-test is used only as a scorecard (`python data/ndx_simulation/scripts/score_ndxmega_reference.py`), never as an input.
 
 ### Generated Series
 
 | File | Return convention | Primary use |
 |---|---|---|
 | `data/NDXMEGASIM.csv` | Dividend-adjusted total return | NDXMEGA 1.0 research and theoretical leveraged expressions. |
-| `data/NDXMEGAPRICESIM.csv` | Raw-close price return | Historical underlying used to construct QQUPSIM. |
+| `data/NDXMEGAPRICESIM.csv` | Raw-close price return, special dividends adjusted out | Validation against the official NDXMEGA price index. |
 | `data/NDXMEGA2SIM.csv` | Dividend-adjusted total return | NDXMEGA 2.0 research. |
 | `data/NDX30SIM.csv` | Dividend-adjusted total return | NDX30 research and QTOP extension. |
 
@@ -230,7 +252,7 @@ Run the complete pipeline from the repository root:
 python data/ndx_simulation/scripts/rebuild_all.py
 ```
 
-The full rebuild downloads or reuses SEC data, maps historical identities, builds canonical holdings, merges free delisted-price history, reconstructs weights, generates both NDXMEGA return conventions, rebuilds NDXMEGA2 and NDX30, and runs validation. `NDXMEGAPRICESIM.csv` is rebuilt automatically, so QQUPSIM stays synchronized.
+The full rebuild downloads or reuses SEC data, maps historical identities, builds canonical holdings, merges free delisted-price history, reconstructs weights, generates both NDXMEGA return conventions, rebuilds NDXMEGA2 and NDX30, and runs validation. QQUPSIM reads `NDXMEGASIM.csv`, so it stays synchronized with every rebuild.
 
 Useful options:
 

@@ -169,6 +169,18 @@ class UsdMarginInterestLedger:
     def total_liability(self) -> float:
         return self.principal + self.accrued_interest
 
+    def refinance(self, principal: float) -> MarginAccrualSnapshot:
+        """Settle the old balance at the last observed close and open the new loan."""
+        if self.previous_date is None:
+            raise ValueError("Advance the ledger to the refinance date first")
+        principal = float(principal)
+        if not np.isfinite(principal) or principal < 0:
+            raise ValueError("Refinanced principal must be finite and nonnegative")
+        self.principal = principal
+        self._accrued_by_month.clear()
+        _, rate_pct = self._interest_and_rate(self.previous_date)
+        return MarginAccrualSnapshot(principal, principal, 0.0, rate_pct)
+
     def advance(self, date, loan_change: float = 0.0) -> MarginAccrualSnapshot:
         """Advance through ``date``, apply its cashflow, then accrue that day."""
         day = pd.Timestamp(date).normalize()

@@ -223,3 +223,6 @@ data/api_cache/
 
 # Local brainstorm/artifact workspace
 .superpowers/
+
+# Full multi-fund SEC annual reports. The extracted holdings and filing URLs are retained.
+data/ndx_simulation/data/cache/ndx_index_funds/profund-ndx/

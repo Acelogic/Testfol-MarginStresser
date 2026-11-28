@@ -33,6 +33,7 @@ import requests
 
 import config
 from official_index_data import LOCAL_MEMBERSHIP_FILES
+from price_aliases import alias_targets, relabel_dated_anchors
 
 
 WIKI_URL = (
@@ -89,6 +90,7 @@ def required_tickers():
     if os.path.exists(config.HOLDINGS_SNAPSHOTS_FILE):
         holdings = pd.read_csv(config.HOLDINGS_SNAPSHOTS_FILE, usecols=["Ticker"])
         tickers.update(holdings["Ticker"].dropna().astype(str))
+    tickers.update(alias_targets())
     return sorted(ticker for ticker in tickers if ticker and ticker != "nan")
 
 
@@ -171,7 +173,8 @@ def _holding_anchors():
         & (frame["MappingScore"].fillna(0) >= 0.85)
     ].copy()
     frame["ImpliedPrice"] = frame["Value"] / frame["Shares"]
-    return frame
+    # A reused symbol's early anchors identify the earlier company's column.
+    return relabel_dated_anchors(frame)
 
 
 def _identity_errors(ticker, raw_close, anchors):
@@ -238,6 +241,91 @@ def _scaled_identity_status(ticker, prices, anchors):
         return median <= 0.15 and p90 <= 0.40, len(errors), median, p90
     accepted = ticker not in REUSED_SYMBOLS
     return accepted, len(ratios), np.nan, np.nan
+
+
+def identity_mismatch_rate(series, anchors, *, max_lag_days=5, tolerance=0.05):
+    """Share of consecutive SEC anchors whose ratio to ``series`` jumps.
+
+    SEC value/shares divided by a split-adjusted close of the same security
+    changes only by a split factor (or a 1000x unit change between filings)
+    from one report to the next. Any other jump means ``series`` follows a
+    different security. Each anchor is compared with the last close on or
+    before its report date. Returns ``(rate, count)``; ``rate`` is None with
+    fewer than three usable anchors.
+    """
+    prices = pd.to_numeric(series, errors="coerce").dropna()
+    prices = prices[prices > 0]
+    ratios = []
+    for row in anchors.drop_duplicates("Date").sort_values("Date").itertuples():
+        window = prices.loc[
+            (prices.index <= row.Date)
+            & (prices.index >= row.Date - pd.Timedelta(days=max_lag_days))
+        ]
+        if not window.empty:
+            ratios.append(float(row.ImpliedPrice) / float(window.iloc[-1]))
+    if len(ratios) < 3:
+        return None, len(ratios)
+    allowed = np.log(np.append(SPLIT_FACTORS, 1.0))
+    allowed = np.concatenate([allowed, allowed + math.log(1000.0), allowed - math.log(1000.0)])
+    steps = np.diff(np.log(ratios))
+    residuals = np.array([np.min(np.abs(step - allowed)) for step in steps])
+    return float((residuals > math.log1p(tolerance)).mean()), len(ratios)
+
+
+def is_other_security(existing, archive, anchors, *, same_security_corr=0.95, min_overlap=60):
+    """True when SEC anchors show ``existing`` is not the archived security.
+
+    Yahoo serves an acquirer's history for some delisted symbols (IMNX as
+    AMGN, LLTC as ADI, BMET as ZBH). When the existing column and an
+    identity-checked archive move differently, the SEC holdings decide:
+    the archive must follow them and the existing column must not.
+    """
+    existing = pd.to_numeric(existing, errors="coerce")
+    archive = pd.to_numeric(archive, errors="coerce").dropna()
+    archive = archive[archive > 0]
+    if archive.empty:
+        return False
+    common = existing.index.intersection(archive.index)
+    common = common[existing.reindex(common).gt(0).to_numpy()]
+    if len(common) < min_overlap:
+        return False
+    moves = pd.DataFrame(
+        {
+            "existing": np.log(existing.reindex(common)).diff(),
+            "archive": np.log(archive.reindex(common)).diff(),
+        }
+    ).dropna()
+    if len(moves) < min_overlap or moves["existing"].corr(moves["archive"]) >= same_security_corr:
+        return False
+    span = anchors[
+        (anchors["Date"] >= archive.index.min()) & (anchors["Date"] <= archive.index.max())
+    ]
+    archive_rate, _ = identity_mismatch_rate(archive, span)
+    existing_rate, _ = identity_mismatch_rate(existing, span)
+    if archive_rate is None or existing_rate is None:
+        return False
+    return archive_rate <= 0.10 and existing_rate >= archive_rate + 0.15
+
+
+def replace_with_archive(existing, archive):
+    """Put an archive in place of a misidentified column over its date span.
+
+    Earlier values belonged to the other security and are dropped. Later
+    values (an acquirer fill) are rescaled to continue from the archive's
+    last close, so the hand-off adds no return.
+    """
+    archive = pd.to_numeric(archive, errors="coerce").dropna()
+    archive = archive[archive > 0]
+    result = pd.to_numeric(existing, errors="coerce").copy()
+    first, last = archive.index.min(), archive.index.max()
+    result[result.index < first] = np.nan
+    in_span = (result.index >= first) & (result.index <= last)
+    result[in_span] = archive.reindex(result.index[in_span]).to_numpy()
+    tail = result.index > last
+    prior = pd.to_numeric(existing, errors="coerce").loc[:last].dropna()
+    if tail.any() and not prior.empty and prior.iloc[-1] > 0:
+        result[tail] = result[tail] * float(archive.iloc[-1] / prior.iloc[-1])
+    return result
 
 
 def _wiki_history(tickers, anchors, refresh=False):
@@ -467,6 +555,50 @@ def _cmc_monthly_history(tickers, anchors):
     return price_return, total_return, manifest
 
 
+# Archive histories more than ERA_GAP apart belong to different listings of a
+# reused symbol (see combine_sources).
+ERA_GAP = pd.Timedelta(days=180)
+ERA_ISOLATION = pd.Timedelta(days=30)
+
+
+def _eras(series, gap):
+    """Split ``series`` wherever consecutive dates are at least ``gap`` apart."""
+    if series.empty:
+        return []
+    breaks = np.flatnonzero(np.diff(series.index.values) >= np.timedelta64(gap)) + 1
+    bounds = [0, *breaks.tolist(), len(series)]
+    return [series.iloc[start:end] for start, end in zip(bounds, bounds[1:])]
+
+
+def combine_sources(sources, anchors, *, era_gap=ERA_GAP):
+    """Merge per-ticker series from sources listed lowest priority first.
+
+    A higher-priority series replaces a lower-priority one, except for an era
+    of the lower-priority history that ends at least ``era_gap`` before the
+    other starts and holds SEC anchors for the ticker. Such an era is an
+    earlier security on a reused symbol (Charter before its 2009
+    reorganization, Conexant before 2011) that only one archive holds; it
+    passed its own identity check, and no return is measured across the gap.
+    """
+    anchor_dates = anchors.groupby("Ticker")["Date"].apply(list).to_dict() if len(anchors) else {}
+    combined = {}
+    for source in sources:
+        for ticker, series in source.items():
+            prior = combined.get(ticker)
+            if prior is not None and not series.empty:
+                cutoff = series.index.min() - era_gap
+                dates = pd.DatetimeIndex(anchor_dates.get(ticker, []))
+                earlier = [
+                    era for era in _eras(prior, era_gap)
+                    if era.index.max() < cutoff
+                    and ((dates >= era.index.min()) & (dates <= era.index.max())).any()
+                ]
+                if earlier:
+                    series = pd.concat([*earlier, series])
+            combined[ticker] = series
+    return combined
+
+
 def _wide(series_by_ticker):
     if not series_by_ticker:
         return pd.DataFrame()
@@ -492,14 +624,8 @@ def build_free_history(refresh=False):
     # WIKI has explicit split/dividend fields and therefore wins overlaps.
     # Stooq is already split/dividend adjusted and wins CMU's heuristic split
     # normalization where both exist.
-    combined_price = dict(cmu_price)
-    combined_price.update(cmc_price)
-    combined_price.update(stooq_price)
-    combined_price.update(wiki_price)
-    combined_total = dict(cmu_total)
-    combined_total.update(cmc_total)
-    combined_total.update(stooq_total)
-    combined_total.update(wiki_total)
+    combined_price = combine_sources([cmu_price, cmc_price, stooq_price, wiki_price], anchors)
+    combined_total = combine_sources([cmu_total, cmc_total, stooq_total, wiki_total], anchors)
     price_frame = _wide(combined_price)
     total_frame = _wide(combined_total)
     os.makedirs(config.FREE_HISTORY_CACHE_DIR, exist_ok=True)
@@ -542,6 +668,46 @@ def load_free_history(adjust_prices=True):
     return pd.read_parquet(path)
 
 
+def _xnys_session_mask(index):
+    """Return a NYSE-session mask for ``index``, or None if no calendar is installed."""
+    try:
+        import exchange_calendars as xcals
+    except ImportError:
+        return None
+    if index.tz is not None:
+        index = index.tz_localize(None)  # keep each timestamp's local calendar date
+    first, last = index.min().normalize(), index.max().normalize()
+    calendar = xcals.get_calendar(
+        "XNYS",
+        start=first - pd.Timedelta(days=7),
+        end=last + pd.Timedelta(days=7),
+    )
+    sessions = calendar.sessions_in_range(first, last)
+    if sessions.tz is not None:
+        sessions = sessions.tz_localize(None)
+    return index.normalize().isin(sessions)
+
+
+def drop_non_market_dates(df):
+    """Drop rows that are not market sessions (weekends, holidays, closures).
+
+    The CompaniesMarketCap series are interpolated onto calendar days, and a
+    few vendor series carry stray holiday prints (e.g. 2001-09-12).  Rows are
+    kept only on NYSE sessions; without a calendar, a row is kept when a daily
+    market series (not an interpolated monthly one) has a price on it.
+    """
+    if df is None or df.empty:
+        return df
+    index = pd.DatetimeIndex(df.index)
+    is_market_date = _xnys_session_mask(index)
+    if is_market_date is None:
+        market_columns = [column for column in df.columns if column not in CMC_MONTHLY]
+        if not market_columns:
+            return df
+        is_market_date = df[market_columns].notna().any(axis=1).to_numpy()
+    return df if bool(is_market_date.all()) else df.loc[is_market_date]
+
+
 def merge_free_history_prices(df, adjust_prices=True):
     history = load_free_history(adjust_prices=adjust_prices)
     if history.empty:
@@ -550,10 +716,11 @@ def merge_free_history_prices(df, adjust_prices=True):
         return history.copy()
     df = df.copy()
     df.index = pd.to_datetime(df.index).tz_localize(None)
-    union = df.index.union(history.index)
-    df = df.reindex(union)
+    # Archives fill gaps on the existing market calendar; they never add dates.
     merged = 0
     new_columns = {}
+    replaced = []
+    anchors = _holding_anchors()
     for ticker in history.columns:
         archive = history[ticker].dropna()
         if archive.empty:
@@ -562,24 +729,41 @@ def merge_free_history_prices(df, adjust_prices=True):
             new_columns[ticker] = archive.reindex(df.index)
             merged += 1
             continue
+        if is_other_security(df[ticker], archive, anchors[anchors["Ticker"] == ticker]):
+            df[ticker] = replace_with_archive(df[ticker], archive)
+            replaced.append(ticker)
+            continue
         existing = df[ticker].dropna()
-        overlap = existing.index.intersection(archive.index)
-        scale = 1.0
-        if len(overlap) >= 5:
-            ratios = existing.reindex(overlap) / archive.reindex(overlap)
-            ratios = ratios.replace([np.inf, -np.inf], np.nan).dropna()
-            if not ratios.empty:
-                scale = float(ratios.median())
-        archive = archive * scale
-        missing = df[ticker].isna()
-        fill_index = archive.index.intersection(df.index[missing])
-        if len(fill_index):
-            df.loc[fill_index, ticker] = archive.reindex(fill_index)
-            merged += 1
+        filled = False
+        # Each era of a reused symbol has its own level; an era that cannot
+        # be scaled to the existing prices is filled only when it touches none.
+        for era in _eras(archive, ERA_GAP):
+            overlap = existing.index.intersection(era.index)
+            scale = 1.0
+            if len(overlap) >= 5:
+                ratios = existing.reindex(overlap) / era.reindex(overlap)
+                ratios = ratios.replace([np.inf, -np.inf], np.nan).dropna()
+                if not ratios.empty:
+                    scale = float(ratios.median())
+            elif existing.loc[
+                era.index.min() - ERA_ISOLATION: era.index.max() + ERA_ISOLATION
+            ].size:
+                continue
+            missing = df[ticker].isna()
+            fill_index = era.index.intersection(df.index[missing])
+            if len(fill_index):
+                df.loc[fill_index, ticker] = era.reindex(fill_index) * scale
+                filled = True
+        merged += int(filled)
     if new_columns:
         df = pd.concat([df, pd.DataFrame(new_columns, index=df.index)], axis=1)
     if merged:
         print(f"  [Free archival history] Added or gap-filled {merged} tickers")
+    if replaced:
+        print(
+            "  [Free archival history] SEC holdings show these columns followed "
+            f"another security; archive used instead: {', '.join(replaced)}"
+        )
     return df.sort_index()
 
 

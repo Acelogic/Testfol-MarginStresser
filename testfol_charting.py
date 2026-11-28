@@ -255,7 +255,7 @@ def _cached_fetch_backtest(*args, **kwargs):
 
 
 @st.cache_data(show_spinner="Running Shadow Backtest...", ttl=3600)
-def _cached_run_shadow_backtest(*args, _v="independent-margin-v5", **kwargs):
+def _cached_run_shadow_backtest(*args, _v="qqup-calendar-carry-v6", **kwargs):
     from app.core import run_shadow_backtest
     return run_shadow_backtest(*args, **kwargs)
 

@@ -20,10 +20,15 @@ from methodology_utils import (
     quarterly_company_selection,
     select_companies_up_to_threshold,
 )
+from event_schedule import holding_periods, period_changes
+from ndx_methodology import uses_2026_methodology
 from simulation_pricing import (
     collapse_to_pricing_weights,
+    drift_reference_weights,
+    drift_weights,
     ensure_price_tickers,
     price_ticker_map,
+    reprice_weights_to_reference_dates,
 )
 
 # Configuration (Loaded from config.py)
@@ -56,6 +61,50 @@ def apply_caps(w_series, cap, total_target=1.0):
          print(f"Warning: Weights sum to {w.sum():.4f}, expected {total_target}")
          
     return w
+
+
+def select_standard_companies(company_weights, company_cum_weights, current_companies, is_annual_recon):
+    """Constituent Selection Process: 47% at the December reconstitution, 50% buffer otherwise."""
+    if is_annual_recon or not current_companies:
+        selected = select_companies_up_to_threshold(company_weights, config.MEGA2_TARGET_THRESHOLD)
+        if not selected and not company_weights.empty:
+            selected = [company_weights.index[0]]
+        return selected
+    return quarterly_company_selection(
+        company_weights,
+        company_cum_weights,
+        current_companies,
+        config.MEGA2_BUFFER_THRESHOLD,
+    )
+
+
+def add_minimum_securities(universe, selected_tickers):
+    """Minimum Security Rule: highest-weighted remaining securities, one per issuer, up to nine."""
+    needed = config.MEGA2_MIN_CONSTITUENTS - len(selected_tickers)
+    selected_companies = list(dict.fromkeys(canonical_company(t) for t in selected_tickers))
+    return pick_unique_fillers(universe, selected_tickers, selected_companies, needed)
+
+
+def weight_constituents(subset, standard_tickers):
+    """Constituent Weighting Process plus the Minimum Security Weighting Process.
+
+    Standard constituents are company-weighted under the 30% cap. When the
+    Minimum Security Rule added securities, the standard group is allocated 99%
+    and the additions share the remaining 1% equally.
+    """
+    standard = subset[subset["Ticker"].isin(standard_tickers)]
+    additions = subset[~subset["Ticker"].isin(standard_tickers)]["Ticker"].tolist()
+    weights = apply_company_cap(standard, config.MEGA2_SINGLE_STOCK_CAP, total_target=1.0)
+    if not additions:
+        return weights
+    if weights.empty:
+        return pd.Series(1.0 / len(additions), index=additions)
+    addition_weight = config.MEGA2_MIN_SECURITY_WEIGHT
+    return pd.concat([
+        weights * (1.0 - addition_weight),
+        pd.Series(addition_weight / len(additions), index=additions),
+    ])
+
 
 def backtest():
     print("Loading data...")
@@ -92,28 +141,85 @@ def backtest():
     data.index = pd.to_datetime(data.index)
     print(f"Data Shape: {data.shape}")
 
+    # Selection and weighting use the parent's new weights as of the Rebalance
+    # Reference Date, repriced from raw closes.
+    raw_prices = price_manager.get_price_data(tickers, start_date, adjust_prices=False)
+    raw_prices.index = pd.to_datetime(raw_prices.index)
+    weights_df = reprice_weights_to_reference_dates(
+        weights_df,
+        raw_prices,
+        data,
+        is_reference_valued=uses_2026_methodology,
+    )
+
     # Simulation Variables
-    dates = sorted(weights_df['Date'].unique())
-    if dates and data.index.max() > dates[-1]:
-        dates.append(data.index.max())
+    sessions = data.index
+    periods = holding_periods(sessions, weights_df['Date'].unique())
+    closes = data.ffill()
+
+    def prior_month_end(date):
+        """Replacement Policy reference date: the prior month-end session."""
+        month_start = pd.Timestamp(date).to_period("M").start_time
+        prior = sessions[sessions < month_start]
+        return prior[-1] if len(prior) else sessions[0]
+
+    def close_at(date):
+        return closes.loc[:date].iloc[-1]
+
+    def replace_to_minimum(q_weights, standard_tickers, removed, effective_date, change_session):
+        """Replacement Policy after a deletion leaves fewer than nine securities.
+
+        The standard constituents are kept and the Minimum Security Rule refills
+        the index, both from base-universe weights as of the prior month-end.
+        NDX additions since the rebalance have no reconstructed weight and are
+        not considered.
+        """
+        reference = prior_month_end(effective_date)
+        rebalance_reference = pd.to_datetime(q_weights["ReferenceDate"]).dropna()
+        rebalance_reference = (
+            rebalance_reference.iloc[0] if not rebalance_reference.empty else q_weights["Date"].iloc[0]
+        )
+        universe = q_weights[~q_weights["Ticker"].isin(removed)]
+        universe = universe[universe["PriceTicker"].isin(data.columns)]
+        universe_map = price_ticker_map(universe)
+        reference_weights = drift_weights(
+            universe.set_index("Ticker")["Weight"],
+            universe_map,
+            close_at(rebalance_reference),
+            close_at(reference),
+        )
+        universe = universe.assign(Weight=universe["Ticker"].map(reference_weights))
+        kept = [t for t in standard_tickers if t in reference_weights.index]
+        additions = add_minimum_securities(universe, kept)
+        for t in additions:
+            print(f"      Minimum Security addition: {t}")
+        subset = universe[universe["Ticker"].isin(kept + additions)]
+        weights = weight_constituents(subset, kept)
+        # Set at the reference date, then drifted with fixed shares to the
+        # close the replacement takes effect at.
+        weights = drift_weights(weights, universe_map, close_at(reference), close_at(change_session))
+        return weights, price_ticker_map(subset)
+
     mega_values = pd.Series(index=data.index, dtype=float)
-    sim_start = data.index[data.index.searchsorted(dates[0])]  # First trading day on or after first weights date
+    sim_start = periods[0][2]  # First trading day on or after first weights date
     mega_values.loc[sim_start] = 100.0  # Index base 100
     current_value = 100.0
     
     # Store constituents count
     constituents_history = []
     current_companies = []  # Standard selection at the company level
+    standard_tickers = []  # Standard constituents; the rest are Minimum Security additions
     
     print("Simulating NDX Mega 2.0 strategy...")
 
-    prev_final_weights = None  # Track last good portfolio for carry-forward
-    prev_price_tickers = None
+    held_w = None  # Drifted portfolio at the end of the previous period (carry-forward)
+    held_price_tickers = None
     prev_top5 = None  # Track last known good top-5 for composition quality gate
 
-    for i in range(len(dates) - 1):
-        start_dt = dates[i]
-        end_dt = dates[i+1]
+    for i, (start_dt, end_dt, sim_from, sim_to) in enumerate(periods):
+        # The first event is the strategy inception close; every later event
+        # trades at the close before its effective date. The newest event is
+        # held through the last available session (end_dt is None).
 
         # 1. Selection Phase (At rebalance date start_dt)
         q_weights = weights_df[weights_df['Date'] == start_dt].copy()
@@ -127,196 +233,86 @@ def backtest():
         # Data quality gate: flag quarters where top-5 changed too drastically
         # compared to last known good quarter (catches stale/distorted filing data).
         current_top5 = set(q_weights.head(5)['Ticker'].tolist())
+        carry_forward = prev_top5 is not None and len(current_top5 & prev_top5) < 2
 
-        if prev_top5 is not None:
+        if carry_forward:
             overlap = len(current_top5 & prev_top5)
-            if overlap < 2:
-                if prev_final_weights is not None:
-                    print(f"  Q {start_dt.date()}: DISTORTED weights (overlap={overlap}/5 with prev) — carrying forward")
-                    # Carry forward previous portfolio
-                    final_weights = prev_final_weights.copy()
-                    # Still need to simulate performance for this quarter
-                    pricing_w = collapse_to_pricing_weights(
-                        final_weights,
-                        prev_price_tickers,
-                        data.columns,
-                    )
-                    constituents_history.append({
-                        "Date": start_dt, "Count": len(final_weights),
-                        "Top": final_weights.idxmax() if not final_weights.empty else "N/A",
-                        "BufferRule": False, "Type": "CarryFwd",
-                        "Tickers": "|".join(final_weights.index),
-                        "Weights": "|".join([f"{w:.6f}" for w in final_weights]),
-                        "PriceTickers": "|".join(pricing_w.index),
-                    })
-                    # Simulate performance with carried-forward weights
-                    try:
-                        price_slice = data.loc[start_dt:end_dt, pricing_w.index].ffill()
-                        if not price_slice.empty:
-                            p_start = price_slice.iloc[0]
-                            valid_mask = (p_start > 0) & (p_start.notna())
-                            valid_tkrs = valid_mask.index[valid_mask].tolist()
-                            fw = pricing_w[valid_tkrs]
-                            if fw.sum() > 0:
-                                fw = fw / fw.sum()
-                            shares = (fw * current_value) / p_start[valid_tkrs]
-                            daily_vals = price_slice[valid_tkrs].dot(shares)
-                            mega_values.loc[daily_vals.index] = daily_vals
-                            current_value = daily_vals.iloc[-1]
-                    except Exception as e:
-                        print(f"  Error in carry-forward period: {e}")
-                    continue
-                else:
-                    print(f"  Q {start_dt.date()}: DISTORTED weights (overlap={overlap}/5) — no previous portfolio, skipping")
-                    continue
-        
-        # Standard Selection (Top 47%) - Using MEGA2 constants
-        standard_tickers = []
-        standard_companies = []
-        official_tickers = get_official_constituents("NDXMEGA2", start_dt)
-        _, company_weights, company_cum_weights, company_tickers = build_company_views(q_weights)
-        
-        if official_tickers:
-            official_set = set(official_tickers)
-            ranked = q_weights[q_weights["Ticker"].isin(official_set)].sort_values("Weight", ascending=False)
-            standard_tickers = ranked["Ticker"].tolist()
-            standard_companies = list(dict.fromkeys(canonical_company(t) for t in standard_tickers))
-        elif is_annual_recon or not current_companies:
-            # Reconstitution or First Run: 47% Selection
-            standard_companies = select_companies_up_to_threshold(
-                company_weights,
-                config.MEGA2_TARGET_THRESHOLD,
-            )
-            standard_tickers = expand_companies_to_tickers(standard_companies, company_tickers)
-            if not standard_tickers and not company_weights.empty:
-                first_company = company_weights.index[0]
-                standard_companies = [first_company]
-                standard_tickers = expand_companies_to_tickers(standard_companies, company_tickers)
+            if held_w is None:
+                print(f"  Q {start_dt.date()}: DISTORTED weights (overlap={overlap}/5) — no previous portfolio, skipping")
+                continue
+            print(f"  Q {start_dt.date()}: DISTORTED weights (overlap={overlap}/5 with prev) — carrying forward")
+            # Keep holding the drifted portfolio: no rebalance this quarter.
+            final_weights = held_w.copy()
+            current_price_tickers = held_price_tickers.copy()
+            is_min_security_triggered = False
+            entry_type = "CarryFwd"
         else:
-            # Quarterly Rebalance: Swap/Replacement Rules (Mega 2.0 Methodology)
-            standard_companies = quarterly_company_selection(
+            official_tickers = get_official_constituents("NDXMEGA2", start_dt)
+            _, company_weights, company_cum_weights, company_tickers = build_company_views(q_weights)
+            standard_companies = select_standard_companies(
                 company_weights,
                 company_cum_weights,
                 current_companies,
-                config.MEGA2_BUFFER_THRESHOLD,
+                is_annual_recon,
             )
-            standard_tickers = expand_companies_to_tickers(standard_companies, company_tickers)
+            priced = q_weights[q_weights['PriceTicker'].isin(data.columns)]
+            priced_tickers = set(priced['Ticker'])
 
-        # Update current standard constituents
-        current_companies = standard_companies.copy()
-        
-        # Minimum Security Rule: Fill to 9 if needed
-        valid_mapped_all = q_weights[q_weights['IsMapped'] == True]
-        
-        selected_tickers = standard_tickers.copy()
-        is_min_security_triggered = False
-        
-        if not official_tickers and len(selected_tickers) < config.MEGA2_MIN_CONSTITUENTS:
-            is_min_security_triggered = True
-            needed = config.MEGA2_MIN_CONSTITUENTS - len(selected_tickers)
-            fillers = pick_unique_fillers(
-                valid_mapped_all,
-                selected_tickers,
-                standard_companies,
-                needed,
-            )
-            if fillers:
-                selected_tickers.extend(fillers)
+            if official_tickers:
+                # Official membership fixes the constituents. The selection rules
+                # still identify Minimum Security additions, which share 1%.
+                official_set = set(official_tickers)
+                standard_companies = [
+                    company for company in standard_companies
+                    if official_set.intersection(company_tickers.get(company, []))
+                ]
+                ranked = priced[priced['Ticker'].isin(official_set)]
+                selected_tickers = ranked['Ticker'].tolist()
+            else:
+                selected_tickers = None
 
-        if not selected_tickers:
-             print(f"Warning: No selection for {start_dt}")
-             continue
-
-        # Filter for valid tickers in our price data
-        event_price_tickers = price_ticker_map(q_weights)
-        valid_tickers = [
-            ticker
-            for ticker in selected_tickers
-            if event_price_tickers.get(ticker, ticker) in data.columns
-        ]
-        if is_min_security_triggered and len(valid_tickers) < config.MEGA2_MIN_CONSTITUENTS:
-            needed = config.MEGA2_MIN_CONSTITUENTS - len(valid_tickers)
-            live_universe = valid_mapped_all[
-                valid_mapped_all["PriceTicker"].isin(data.columns)
+            standard_tickers = [
+                t for t in expand_companies_to_tickers(standard_companies, company_tickers)
+                if t in priced_tickers and (selected_tickers is None or t in selected_tickers)
             ]
-            live_fillers = pick_unique_fillers(
-                live_universe,
-                valid_tickers,
-                standard_companies,
-                needed,
+            if selected_tickers is None:
+                selected_tickers = standard_tickers + add_minimum_securities(priced, standard_tickers)
+
+            # Update current standard constituents
+            current_companies = standard_companies.copy()
+
+            mega_subset = q_weights[q_weights['Ticker'].isin(selected_tickers)].copy()
+            if mega_subset.empty:
+                print(f"Warning: No selection for {start_dt}")
+                continue
+
+            is_min_security_triggered = len(mega_subset) > len(standard_tickers)
+            final_weights = weight_constituents(mega_subset, standard_tickers)
+
+            # Validation of Final Weights
+            if abs(final_weights.sum() - 1.0) > 0.001:
+                print(f"CRITICAL: Final weights for {start_dt} sum to {final_weights.sum():.4f}")
+
+            # Weights are set at the Reference Date; the fixed index shares then
+            # drift with prices until the rebalance takes effect.
+            final_weights = drift_reference_weights(
+                final_weights,
+                mega_subset.drop_duplicates("Ticker").set_index("Ticker")["DriftRatio"],
             )
-            if live_fillers:
-                valid_tickers.extend(live_fillers)
-        mega_subset = q_weights[q_weights['Ticker'].isin(valid_tickers)].copy()
-        
-        if mega_subset.empty:
-            continue
-            
-        # Stats
-
-
-        if not is_min_security_triggered:
-            # Normal: Re-weight by NDX company weight and 30% company cap.
-            final_weights = apply_company_cap(
-                mega_subset,
-                config.MEGA2_SINGLE_STOCK_CAP,
-                total_target=1.0,
-            )
-        else:
-            # Minimum Security Rule Active (per methodology page 3):
-            # 1. Standards get 99% of total weight (with 30% cap)
-            # 2. Fillers collectively get remaining 1%, equally distributed
-            # Fall back to cap-constrained split only when 99% is mathematically
-            # impossible (e.g. 3 stocks × 30% cap = 90% max).
-            standard_subset = mega_subset[mega_subset['Ticker'].isin(standard_tickers)]
-            filler_subset = mega_subset[~mega_subset['Ticker'].isin(standard_tickers)]
-
-            w_standard = pd.Series(dtype=float)
-            w_filler = pd.Series(dtype=float)
-
-            if not standard_subset.empty:
-                standard_companies_live = standard_subset["Ticker"].map(
-                    lambda t: getattr(config, "DUAL_CLASS_GROUPS", {}).get(t, t)
-                ).nunique()
-                max_possible = standard_companies_live * config.MEGA2_SINGLE_STOCK_CAP
-                standard_target_cap = 0.99 if not filler_subset.empty else 1.0
-
-                # Attempt 99/1 split per spec; fall back if caps prevent it
-                if max_possible >= standard_target_cap:
-                    standard_target = standard_target_cap
-                else:
-                    standard_target = max_possible
-
-                w_standard = apply_company_cap(
-                    standard_subset,
-                    config.MEGA2_SINGLE_STOCK_CAP,
-                    total_target=standard_target
-                )
-
-            # Fillers: Get whatever remains to reach 100%
-            filler_budget = 1.0 - w_standard.sum()
-
-            if not filler_subset.empty and filler_budget > 0:
-                filler_count = len(filler_subset)
-                w_filler = pd.Series(filler_budget / filler_count, index=filler_subset['Ticker'])
-
-            # Combine
-            final_weights = pd.concat([w_standard, w_filler])
-
-        
-
-
-        # Validation of Final Weights
-        if abs(final_weights.sum() - 1.0) > 0.001:
-             print(f"CRITICAL: Final weights for {start_dt} sum to {final_weights.sum():.4f}")
-        # else:
-        #      print(f"  Valid sum: {final_weights.sum():.4f}")
-
-        # Save as previous good portfolio for carry-forward
-        current_price_tickers = price_ticker_map(mega_subset)
-        prev_final_weights = final_weights.copy()
-        prev_price_tickers = current_price_tickers.copy()
-        prev_top5 = current_top5
+            current_price_tickers = price_ticker_map(mega_subset)
+            if i == 0:
+                # Inception trades at its own close, one session after the close
+                # the reference weights were drifted to.
+                inception_closes = data.loc[:sim_from].ffill()
+                if len(inception_closes) >= 2:
+                    final_weights = drift_weights(
+                        final_weights,
+                        current_price_tickers,
+                        inception_closes.iloc[-2],
+                        inception_closes.iloc[-1],
+                    )
+            prev_top5 = current_top5
+            entry_type = "Recon" if is_annual_recon else "Rebal"
 
         # Stats Log
         constituents_history.append({
@@ -324,7 +320,7 @@ def backtest():
             "Count": len(final_weights),
             "Top": final_weights.idxmax() if not final_weights.empty else "N/A",
             "BufferRule": is_min_security_triggered,
-            "Type": "Recon" if is_annual_recon else "Rebal",
+            "Type": entry_type,
             "Tickers": "|".join(final_weights.index),
             "Weights": "|".join([f"{w:.6f}" for w in final_weights]),
             "PriceTickers": "|".join(
@@ -337,20 +333,53 @@ def backtest():
         })
 
         # 3. Perf Simulation (Event-Driven)
-        quarter_changes = changes_parser.get_changes_between(start_dt, end_dt)
-        
-        # Build timeline
-        timeline = sorted(list(set([start_dt] + quarter_changes['Date'].tolist() + [end_dt])))
-        timeline = [d for d in timeline if start_dt <= d <= end_dt]
-        
-        # Ensure we have at least start and end
-        if len(timeline) < 2: timeline = [start_dt, end_dt]
-        if timeline[0] != start_dt: timeline.insert(0, start_dt)
-        if timeline[-1] != end_dt: timeline.append(end_dt)
-        timeline = sorted(list(set(timeline)))
+        # Change dates are effective dates: each applies after the prior close.
+        opening_changes, quarter_changes = period_changes(
+            changes_parser.get_changes_between(start_dt, end_dt if end_dt is not None else sim_to),
+            sessions,
+            sim_from,
+            sim_to,
+        )
 
-        curr_w = final_weights.copy()
-        dropped_this_quarter = set()
+        removed_this_quarter = set()
+
+        def apply_changes(curr_w, current_price_tickers, standard_tickers, changes, session):
+            # Deletions are not replaced unless the count falls below the
+            # minimum, when the Replacement Policy refills the index.
+            dropped_any = False
+            for _, row in changes.iterrows():
+                removed = row.get('Removed Ticker')
+                if pd.notna(removed):
+                    removed_this_quarter.add(removed)
+                if pd.notna(removed) and removed in curr_w.index:
+                    print(f"  [Event {session.date()}] Dropping {removed}")
+                    curr_w = curr_w.drop(removed)
+                    dropped_any = True
+
+            if dropped_any:
+                standard_tickers = [t for t in standard_tickers if t in curr_w.index]
+                if len(curr_w) < config.MEGA2_MIN_CONSTITUENTS and entry_type != "CarryFwd":
+                    print(f"    Count fell to {len(curr_w)}. Applying the Replacement Policy...")
+                    curr_w, current_price_tickers = replace_to_minimum(
+                        q_weights,
+                        standard_tickers,
+                        removed_this_quarter,
+                        changes['Date'].iloc[0],
+                        session,
+                    )
+
+            if curr_w.sum() > 0:
+                curr_w = curr_w / curr_w.sum()
+            else:
+                print(f"  Warning: Portfolio empty after drops on {session.date()}")
+            return curr_w, current_price_tickers, standard_tickers
+
+        curr_w, current_price_tickers, standard_tickers = apply_changes(
+            final_weights.copy(), current_price_tickers, standard_tickers, opening_changes, sim_from
+        )
+
+        # Build timeline
+        timeline = sorted({sim_from, sim_to, *quarter_changes['Session']})
         
         for k in range(len(timeline) - 1):
             sub_start = timeline[k]
@@ -390,106 +419,31 @@ def backtest():
                 
                 mega_values.loc[daily_vals.index] = daily_vals
                 current_value = daily_vals.iloc[-1]
+
+                # Index shares are fixed between events, so weights drift with
+                # prices instead of resetting to the quarter's targets.
+                curr_w = drift_weights(
+                    curr_w,
+                    current_price_tickers,
+                    price_slice.iloc[0],
+                    price_slice.iloc[-1],
+                )
                 
             except Exception as e:
                 print(f"Error simulating sub-period {sub_start} to {sub_end}: {e}")
 
             # --- Handle Logic at Event Date (sub_end) ---
-            if sub_end != end_dt:
-                # Event Logic
-                todays_changes = quarter_changes[quarter_changes['Date'] == sub_end]
-                
-                dropped_any = False
-                for _, row in todays_changes.iterrows():
-                     removed = row.get('Removed Ticker')
-                     if pd.notna(removed) and removed in curr_w.index:
-                         print(f"  [Event {sub_end.date()}] Dropping {removed}")
-                         curr_w = curr_w.drop(removed)
-                         dropped_any = True
-                     
-                     if pd.notna(removed):
-                         dropped_this_quarter.add(removed)
-                
-                if dropped_any:
-                    # Check < 9 Rule
-                    current_tickers = curr_w.index.tolist()
-                    needed = config.MEGA2_MIN_CONSTITUENTS - len(current_tickers)
-                    
-                    if needed > 0:
-                        print(f"    Count fell to {len(current_tickers)}. Finding {needed} replacements...")
-                        candidates_df = q_weights[
-                            (~q_weights['Ticker'].isin(current_tickers)) &
-                            (~q_weights['Ticker'].isin(dropped_this_quarter)) &
-                            (q_weights['PriceTicker'].isin(data.columns))
-                        ]
-                        candidates_df = candidates_df[candidates_df['IsMapped'] == True]
-                        current_standard_companies = [
-                            getattr(config, "DUAL_CLASS_GROUPS", {}).get(t, t)
-                            for t in standard_tickers
-                        ]
-                        replacements = pick_unique_fillers(
-                            candidates_df,
-                            current_tickers,
-                            current_standard_companies,
-                            needed,
-                        )
-                        for t in replacements:
-                            print(f"      Selected replacement: {t}")
-                            current_tickers.append(t)
-                    
-                    # Recalculate Weights (Mini-Rebalance)
-                    # Classify Standards vs Fillers
-                    # Update standard_tickers (remove drops)
-                    standard_tickers = [t for t in standard_tickers if t in current_tickers]
-                    
-                    # Note: Any replacement we just added is effectively a "Filler"?
-                    # PDF: "The Index Securities that were selected... are kept... The Minimum Security Rule is applied... The Minimum Security Weighting Process is applied."
-                    # This implies replacements are Fillers (1% pool).
-                    # 'standard_tickers' tracks the original elite set.
-                    
-                    # Prepare subset data
-                    # We need 'Weight' data for the new set.
-                    # Use q_weights for the relative weights.
-                    mega_subset = q_weights[q_weights['Ticker'].isin(current_tickers)].copy()
-                    current_price_tickers = price_ticker_map(mega_subset)
-                    
-                    # Re-Run Weighting Logic
-                    is_min_security_triggered_now = (len(current_tickers) < config.MEGA2_MIN_CONSTITUENTS) # Should be false now unless we ran out of candidates
-                    
-                    # Logic block copied from main loop (simplified)
-                    # Standards
-                    standard_subset = mega_subset[mega_subset['Ticker'].isin(standard_tickers)]
-                    # Fillers
-                    filler_subset = mega_subset[~mega_subset['Ticker'].isin(standard_tickers)]
-                    
-                    w_standard = pd.Series(dtype=float)
-                    w_filler = pd.Series(dtype=float)
-                    
-                    # Apply Logic (99/1 split per methodology)
-                    if not standard_subset.empty:
-                        standard_companies_live = standard_subset["Ticker"].map(
-                            lambda t: getattr(config, "DUAL_CLASS_GROUPS", {}).get(t, t)
-                        ).nunique()
-                        max_possible = standard_companies_live * config.MEGA2_SINGLE_STOCK_CAP
-                        standard_target_cap = 0.99 if not filler_subset.empty else 1.0
-                        standard_target = standard_target_cap if max_possible >= standard_target_cap else max_possible
+            if sub_end != sim_to:
+                curr_w, current_price_tickers, standard_tickers = apply_changes(
+                    curr_w,
+                    current_price_tickers,
+                    standard_tickers,
+                    quarter_changes[quarter_changes['Session'] == sub_end],
+                    sub_end,
+                )
 
-                        w_standard = apply_company_cap(
-                            standard_subset,
-                            config.MEGA2_SINGLE_STOCK_CAP, 
-                            total_target=standard_target
-                        )
-                    
-                    filler_budget = 1.0 - w_standard.sum()
-                    if not filler_subset.empty and filler_budget > 0:
-                        filler_count = len(filler_subset)
-                        w_filler = pd.Series(filler_budget / filler_count, index=filler_subset['Ticker'])
-
-                    curr_w = pd.concat([w_standard, w_filler])
-                    
-                    # Validation
-                    if abs(curr_w.sum() - 1.0) > 0.001:
-                         print(f"    Warning: Re-calc weights sum to {curr_w.sum():.4f}")
+        held_w = curr_w
+        held_price_tickers = current_price_tickers
 
     mega_values = mega_values.dropna()
     

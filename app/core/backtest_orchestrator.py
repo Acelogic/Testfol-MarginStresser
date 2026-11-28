@@ -21,7 +21,7 @@ from app.common.constants import DcaMode, Freq, RebalMode, Tickers
 from app.core import calculations
 from app.core.withdrawals import PERFORMANCE_CASHFLOW_POLICY, dca_stop_date
 from app.core.shadow_backtest import run_shadow_backtest as _default_shadow
-from app.services.data_service import clip_component_data_to_synced_end, fetch_component_data
+from app.services.data_service import clip_component_data_to_synced_end, fetch_component_data, ndx_rotation_prices
 from app.services.ndx_mega_rotation import (
     build_dynamic_allocation_plan,
     expand_dynamic_ticker_universe,
@@ -548,6 +548,26 @@ def run_single_backtest(
                 sync_tickers = target_allocation.keys()
             else:
                 break
+        anchor_start = _return_anchor_start(start_date)
+        rotating = _base_tickers(
+            ticker for target in dynamic_plan.dynamic_schedule.values()
+            for ticker, weight in target.items() if weight != alloc_map[ticker]
+        )
+        had_prefetch = prefetched_component_prices is not None and not prefetched_component_prices.empty
+        if not had_prefetch:
+            prefetched_component_prices = fetch_component_data(
+                list(alloc_map), anchor_start, end_date, sync_end=False,
+            )
+        prefetched_component_prices = ndx_rotation_prices(
+            prefetched_component_prices, rotating, anchor_start, end_date,
+        )
+        missing = [ticker for ticker in _base_tickers(alloc_map) if ticker not in prefetched_component_prices]
+        if missing and had_prefetch:
+            extra = fetch_component_data(missing, anchor_start, end_date, sync_end=False)
+            prefetched_component_prices = prefetched_component_prices.combine_first(extra)
+            missing = [ticker for ticker in missing if ticker not in prefetched_component_prices]
+        if missing:
+            raise ValueError(f"Missing component prices for annual rotation: {', '.join(missing)}")
     shared_prices_df = _slice_prefetched_component_prices(
         prefetched_component_prices,
         alloc_map.keys(),

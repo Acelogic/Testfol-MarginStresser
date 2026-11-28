@@ -1,0 +1,34 @@
+{
+  "source": "Nasdaq Global Indexes, 'The Nasdaq-100 Mega Index (NDXMEGA)' research paper, October 2024",
+  "url": "https://indexes.nasdaqomx.com/docs/NDXMEGA_Research.pdf",
+  "use": "Reference only for scoring the reconstruction; never an input to it.",
+  "total_return_pct": [
+    {"start": "2007-12-21", "end": "2024-08-30", "NDXMEGAT": 1647.3, "XNDX": 993.3},
+    {"start": "2022-12-30", "end": "2024-08-30", "NDXMEGAT": 128.7, "XNDX": 81.4}
+  ],
+  "max_drawdown_pct": {
+    "window_start": "2007-12-21",
+    "NDXMEGAT": {"2008": -50.9, "2018": -26.6, "2020": -27.2, "2022": -43.1},
+    "XNDX": {"2008": -51.3, "2018": -22.7, "2020": -28.0, "2022": -34.8}
+  },
+  "december_issuers": {
+    "note": "Issuers at each December evaluation (Monday after the third Friday). GOOG = Alphabet (both classes), META = Facebook/Meta, RIMM = Research In Motion.",
+    "2007": ["AAPL", "MSFT", "GOOG", "QCOM", "ORCL", "INTC", "GILD", "CSCO", "RIMM"],
+    "2008": ["AAPL", "MSFT", "GOOG", "QCOM", "ORCL", "INTC", "GILD", "CSCO", "AMGN", "TEVA"],
+    "2009": ["AAPL", "MSFT", "GOOG", "AMZN", "QCOM", "ORCL", "INTC", "CSCO", "RIMM", "TEVA"],
+    "2010": ["AAPL", "MSFT", "GOOG", "AMZN", "QCOM", "ORCL", "INTC", "CSCO", "SBUX", "TEVA"],
+    "2011": ["AAPL", "MSFT", "GOOG", "ORCL", "INTC", "CSCO"],
+    "2012": ["AAPL", "MSFT", "GOOG", "AMZN", "QCOM", "ORCL", "CSCO"],
+    "2013": ["AAPL", "MSFT", "GOOG", "AMZN", "QCOM", "INTC", "GILD", "CSCO"],
+    "2014": ["AAPL", "MSFT", "GOOG", "AMZN", "META", "INTC", "CSCO", "CMCSA"],
+    "2015": ["AAPL", "MSFT", "GOOG", "AMZN", "META", "INTC", "GILD"],
+    "2016": ["AAPL", "MSFT", "GOOG", "AMZN", "META", "INTC", "CMCSA"],
+    "2017": ["AAPL", "MSFT", "GOOG", "AMZN", "META", "INTC"],
+    "2018": ["AAPL", "MSFT", "GOOG", "AMZN", "META", "INTC"],
+    "2019": ["AAPL", "MSFT", "GOOG", "AMZN", "META", "INTC"],
+    "2020": ["AAPL", "MSFT", "GOOG", "AMZN", "NVDA", "META", "TSLA"],
+    "2021": ["AAPL", "MSFT", "GOOG", "AMZN", "NVDA", "META"],
+    "2022": ["AAPL", "MSFT", "GOOG", "AMZN", "NVDA", "TSLA"],
+    "2023": ["AAPL", "MSFT", "GOOG", "AMZN", "NVDA", "META", "TSLA", "COST", "AVGO"]
+  }
+}

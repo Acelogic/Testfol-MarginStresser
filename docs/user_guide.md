@@ -81,9 +81,9 @@ You can use Testfol modifiers in the ticker symbol to simulate leverage or expen
 You can combine modifiers: `NDXMEGASIM?L=2&E=0.95` (2x leveraged with 0.95% expense ratio).
 
 Use `QQUPSIM` when the goal is to model the traded QQUP product before its
-inception. It already contains 2x daily leverage, DFF financing, the 0.40%
-spread, and the 0.95% expense ratio before inception, followed by actual QQUP
-adjusted returns. Do not add `?L=2&E=0.95` to `QQUPSIM` unless you intentionally
+inception. It already contains 2x daily NDXMEGA total-return exposure, DFF
+financing, a QQUP-calibrated 1.30% spread, and the 0.95% expense ratio before
+inception, followed by actual QQUP adjusted returns. Do not add `?L=2&E=0.95` to `QQUPSIM` unless you intentionally
 want to lever the already-levered product again. Use
 `NDXMEGASIM?L=2&E=0.95` for a theoretical 2x total-return-index sleeve instead.
 

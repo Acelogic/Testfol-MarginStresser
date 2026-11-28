@@ -13,7 +13,7 @@ import pandas as pd
 import logging
 from bs4 import BeautifulSoup
 
-import config
+import etf_xray_config as config  # distinct name: data/ndx_simulation/src also has a "config"
 
 logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
 
