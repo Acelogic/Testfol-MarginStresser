@@ -20,6 +20,8 @@ Failure modes considered before implementing this harness:
   confuse a change in open interest with selling, or label a gap as a weekly change.
 * Market context could use a different index, include an unfinished daily bar,
   use the other panel's baseline, or extend a fund observation up to the latest close.
+* Correlation could use rising price levels, skip missing periods, use a future close
+  after a holiday, or display a coefficient for constant inputs or a partial window.
 
 Qualification: this is an app-level AppTest check, not browser pixel/layout or
 live-service verification. The entry point, widgets, orchestration, local engine,
@@ -134,6 +136,7 @@ def main() -> int:
             raise OSError("Network disabled by Streamlit smoke harness")
 
         ofr_calls = []
+        ofr_up = [["2025-06-30", 8.0], ["2025-03-31", 7.5]]
         ofr_down = [["2025-03-31", -4.5], ["2025-06-30", None]]
         ofr_status = 200
         cftc_calls = []
@@ -163,7 +166,7 @@ def main() -> int:
             response.status_code = ofr_status
             response.url = url
             response._content = json.dumps({
-                ofr.UP_SERIES: {"timeseries": {"aggregation": [["2025-06-30", 8.0], ["2025-03-31", 7.5]]}},
+                ofr.UP_SERIES: {"timeseries": {"aggregation": ofr_up}},
                 ofr.DOWN_SERIES: {"timeseries": {"aggregation": ofr_down}},
             }).encode()
             return response
@@ -272,7 +275,7 @@ def main() -> int:
                 charts = []
                 for element in app.get("plotly_chart"):
                     spec = json.loads(element.proto.spec)
-                    if len(spec["data"]) == 2 and spec["data"][1].get("name") == "S&P 500":
+                    if len(spec["data"]) >= 2 and spec["data"][1].get("name") == "S&P 500":
                         charts.append(spec)
                 return charts
 
@@ -338,6 +341,63 @@ def main() -> int:
                 check("benchmark_outage_preserves_source_date", any("S&P 500 closing prices are unavailable" in w.value
                       for w in app.warning) and len(overlays()) == 2
                       and all(chart["layout"]["title"]["text"].endswith("Jul 01, 2025") for chart in overlays()))
+
+                # The first pair has the opposite sign. Once it rolls out, the two
+                # fixtures have known correlations of +1 (weekly) and -1 (quarterly).
+                ofr_status = cftc_status = 200
+                cftc_rows.clear()
+                ofr_up.clear()
+                ofr_down.clear()
+                closes = {}
+                for freq, start, count, sign in [("W-TUE", "2025-01-07", 28, 1), ("QE-DEC", "2021-03-31", 14, -1)]:
+                    level, price = 10, 100.0
+                    for i, day in enumerate(pd.date_range(start, periods=count, freq=freq)):
+                        step = (-2, 3, 1, -1)[i % 4] if i else 0
+                        level += step
+                        price *= 1 + sign * (-step if i == 1 else step) / 100
+                        date_text = day.strftime("%Y-%m-%d")
+                        close_day = pd.offsets.BDay().rollback(day)
+                        if date_text == "2024-03-31":  # Sunday following Good Friday
+                            close_day = pd.Timestamp("2024-03-28")
+                        closes[close_day] = price
+                        if freq == "W-TUE":
+                            cftc_rows.append((date_text, 100 + level, 100, 1000))
+                        else:
+                            ofr_up.append([date_text, level])
+                            ofr_down.append([date_text, -5])
+                closes[pd.Timestamp("2024-04-01")] = 999.0  # After the observation date.
+                index_fetch.return_value = pd.Series(closes, name="^GSPC").to_frame()
+                clock.now.return_value += timedelta(hours=1)
+                app.run()
+                check_render(app, "correlation_history")
+                for chart, window, expected in zip(overlays(), (26, 12), (1, -1), strict=True):
+                    line = chart["data"][2]
+                    values = line["y"]
+                    check(f"rolling_correlation_{window}_periods",
+                          line["yaxis"] == "y3" and line["connectgaps"] is False
+                          and all(value is None for value in values[:window])
+                          and abs(values[-2]) < 0.999 and np.isclose(values[-1], expected),
+                          {"final": values[-1], "first_window": values[-2], "pairs": window})
+
+                # A missing mid-window report and a missing exact session close
+                # must each break the rolling window, even with adjacent prices.
+                cftc_rows.pop(10)
+                del closes[pd.Timestamp("2024-03-28")]
+                closes[pd.Timestamp("2024-03-27")] = 98.0
+                index_fetch.return_value = pd.Series(closes, name="^GSPC").to_frame()
+                clock.now.return_value += timedelta(hours=1)
+                app.run()
+                check("correlation_gaps_withhold_readings", sum("rolling correlation is unavailable" in w.value.lower()
+                      for w in app.caption) == 2 and all(len(chart["data"]) == 2 for chart in overlays()))
+
+                closes[pd.Timestamp("2024-03-28")] = 100.0
+                for row in ofr_up:
+                    row[1] = 10
+                index_fetch.return_value = pd.Series(closes, name="^GSPC").to_frame()
+                clock.now.return_value += timedelta(hours=1)
+                app.run()
+                check("constant_indicator_has_undefined_correlation", any(
+                    "12-quarter rolling correlation is unavailable" in w.value.lower() for w in app.caption))
             app.radio(key="market_indicator_source").set_value(market_indicators.GOLDMAN_INDICATOR).run()
             check("indicator_chart_estimate", readings() == ["≈48%"], readings())
             uploader_key = "fundamental_ls_history"

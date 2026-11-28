@@ -9,6 +9,7 @@ import requests
 import streamlit as st
 
 from app.services import cftc_positioning as cftc, ofr_equity_sensitivity as ofr, prime_leverage
+from app.services.data_service import _xnys_sessions
 from app.services.price_providers import YFinanceProvider
 
 
@@ -17,6 +18,7 @@ PUBLIC_INDICATORS = "CFTC weekly & OFR quarterly"
 GOLDMAN_INDICATOR = "Goldman net leverage"
 INDICATOR_BLUE = "#4c94e8"
 BENCHMARK_GOLD = "#d6a552"
+CORRELATION_GREEN = "#74c6b0"
 
 
 def _sp500_closes(checked):
@@ -58,8 +60,24 @@ def _public_history(provider):
     return frame, checked
 
 
-def _plot_with_sp500(trace, first_observation, benchmark, y_title, key, explanation):
-    prices = benchmark.loc[first_observation:] if benchmark is not None else pd.Series(dtype=float)
+def _rolling_market_correlation(indicator, benchmark, window):
+    """The input has one slot per reporting period, with gaps represented by NaN."""
+    sessions = _xnys_sessions(indicator.index[0] - pd.Timedelta(days=7), indicator.index[-1])
+    closing_dates = pd.Series(sessions, index=sessions).reindex(indicator.index, method="ffill")
+    closes = benchmark.reindex(closing_dates).set_axis(indicator.index)
+    changes = indicator.diff()
+    returns = closes.pct_change(fill_method=None)
+    exposure_window = changes.rolling(window, min_periods=window)
+    return_window = returns.rolling(window, min_periods=window)
+    varies = (exposure_window.max() > exposure_window.min()) & (return_window.max() > return_window.min())
+    r = exposure_window.corr(returns)
+    return r.where(varies & np.isfinite(r)).clip(-1, 1)
+
+
+def _plot_with_sp500(trace, indicator, benchmark, y_title, key, explanation, *, window, period):
+    prices = benchmark.loc[indicator.index[0]:] if benchmark is not None else pd.Series(dtype=float)
+    label = f"{window}-{period} rolling correlation"
+    reading = None
     fig = go.Figure(trace)
     fig.update_layout(
         height=340, margin=dict(l=0, r=0, t=12, b=8),
@@ -83,8 +101,36 @@ def _plot_with_sp500(trace, first_observation, benchmark, y_title, key, explanat
                         tickfont=dict(color=BENCHMARK_GOLD), ticksuffix="%", overlaying="y", side="right",
                         showgrid=False, zeroline=False, automargin=True),
         )
+        correlation = _rolling_market_correlation(indicator, benchmark, window)
+        if correlation.notna().any():
+            fig.add_trace(go.Scatter(
+                x=correlation.index, y=correlation, yaxis="y3", name=label,
+                mode="lines+markers", line=dict(color=CORRELATION_GREEN, width=2), marker_size=3,
+                connectgaps=False, showlegend=False,
+                hovertemplate="%{x|%Y-%m-%d}<br>Correlation %{y:+.2f}<extra></extra>",
+            ))
+            fig.update_layout(
+                height=490, xaxis_anchor="y3", yaxis_domain=[0.36, 1],
+                yaxis3=dict(domain=[0, 0.22], anchor="x", range=[-1.06, 1.06], fixedrange=True,
+                            tickvals=[-1, 0, 1], zeroline=True, zerolinewidth=1.5, automargin=True),
+            )
+            fig.add_annotation(x=0, y=0.265, xref="paper", yref="paper", xanchor="left",
+                               text=label, showarrow=False, font=dict(size=13, color=CORRELATION_GREEN))
+            if pd.notna(correlation.iloc[-1]):
+                reading = float(correlation.iloc[-1])
     st.plotly_chart(fig, width="stretch", key=key)
     st.markdown(explanation)
+    if reading is None:
+        st.caption(f"{label.capitalize()} is unavailable for {indicator.index[-1]:%b %d, %Y}. "
+                   f"It needs {window} consecutive paired changes with variation in both series.")
+    else:
+        if abs(reading) < 0.2:
+            meaning = "There was little consistent linear relationship in this window."
+        else:
+            direction = "higher" if reading > 0 else "lower"
+            meaning = (f"Larger increases in the indicator tended to coincide with {direction} "
+                       f"S&P 500 returns in the same {period}s.")
+        st.markdown(f"**{label.capitalize()} {reading:+.2f}** · Through {indicator.index[-1]:%b %d, %Y}. {meaning}")
 
 
 def _futures_balance(net):
@@ -137,8 +183,10 @@ def _render_weekly_positioning(benchmark):
     # Preserve actual observation dates, including holiday weeks, and break the line at missing reports.
     chart = frame.assign(date=frame.index).set_index(weeks)
     chart = chart.reindex(pd.period_range(weeks[0], weeks[-1], freq="W-SUN"))
+    dates = chart.date.fillna(chart.index.start_time.to_series(index=chart.index))
+    positioning = chart.net_pct.set_axis(pd.DatetimeIndex(dates))
     trace = go.Scatter(
-        x=chart.date.fillna(chart.index.start_time.to_series(index=chart.index)), y=chart.net_pct,
+        x=positioning.index, y=positioning,
         name="Net positioning", mode="lines", line=dict(color=INDICATOR_BLUE, width=2), connectgaps=False,
         customdata=chart[["net", "longs", "shorts"]].to_numpy(),
         hovertemplate=("%{x|%Y-%m-%d}<br>Net %{y:+.2f}% of open interest"
@@ -147,8 +195,8 @@ def _render_weekly_positioning(benchmark):
     )
     explanation += (" The blue line shows that balance as a share of all open contracts. "
                     "Funds sometimes hold shorts to protect stocks they already own.")
-    _plot_with_sp500(trace, frame.index[0], benchmark, "Net % of open interest",
-                     "cftc_weekly_positioning_chart", explanation)
+    _plot_with_sp500(trace, positioning, benchmark, "Net % of open interest",
+                     "cftc_weekly_positioning_chart", explanation, window=26, period="week")
     with st.expander("How to read futures positioning"):
         st.write("A long contract gains when the Nasdaq-100 rises. A short contract gains when it falls.")
         st.write("Net contracts equal longs minus shorts. A weekly decline means funds cut longs, "
@@ -191,8 +239,8 @@ def _render_equity_sensitivity(benchmark):
                    "\\$40 difference between the two stock scenarios.")
     if last.sensitivity_pct < 0:
         explanation += " The fund estimates went in the opposite direction from stocks."
-    _plot_with_sp500(trace, frame.index[0], benchmark, "Fund sensitivity",
-                     "ofr_equity_sensitivity_chart", explanation)
+    _plot_with_sp500(trace, frame["sensitivity_pct"], benchmark, "Fund sensitivity",
+                     "ofr_equity_sensitivity_chart", explanation, window=12, period="quarter")
     with st.expander("How the proxy is calculated"):
         st.write("Subtract the median NAV change for a 20% equity decline from the median change "
                  "for a 20% rise, then divide by the 40-percentage-point span. The result is "
@@ -274,6 +322,10 @@ def render_market_indicators():
                        "on the left scale and the gold S&P 500 return on the right. Each gold line starts "
                        "at 0% on its first close and excludes dividends. Fund reports arrive after "
                        "the dates shown. [Index closes](https://finance.yahoo.com/quote/%5EGSPC/history/)")
+            st.caption("The green line compares changes in the fund indicator with S&P 500 price returns "
+                       "over the same periods. Near +1 they tended to move together, near −1 they tended "
+                       "to move in opposite directions, and near 0 there was little linear relationship. "
+                       "It describes the window ending on each date.")
         return
     st.subheader("Fundamental long/short net leverage (beta-adjusted)")
     st.write("These funds hold positions that can gain when stocks rise and others that can gain when "
